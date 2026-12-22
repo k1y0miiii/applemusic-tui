@@ -9,3 +9,17 @@ DESIGN.md
 docs/superpowers/
 
 .DS_Store
+
+# go test output
+*.test
+*.out
+
+# local config and secrets (the example in docs/ stays tracked)
+/config.toml
+.env
+
+# editor and tool leftovers
+*.swp
+*~
+*.bak
+.claude/settings.local.json

@@ -1,14 +1,17 @@
-# applemusic-tui — Apple Music in your terminal, on macOS **and** Linux
+# applemusic-tui — Apple Music in your terminal, on Linux
 
 **English** · [Русский](README.ru.md)
 
 ![Go 1.26](https://img.shields.io/badge/Go-1.26-555?style=flat-square&logo=go&logoColor=white)
-![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-555?style=flat-square)
+![Platform](https://img.shields.io/badge/platform-Linux-555?style=flat-square)
 ![License: MIT](https://img.shields.io/badge/license-MIT-555?style=flat-square)
 
+> **This fork is Linux only.** macOS and Windows are not supported or tested here;
+> anything below that mentions them comes from the upstream project.
+
 `amtui` is a terminal Apple Music player — a full TUI client with catalog
-search, a live audio spectrum visualizer and synced lyrics, running on **Linux
-as well as macOS**. It drives the official Apple Music web player inside a
+search, a live audio spectrum visualizer and synced lyrics, running on
+**Linux**. It drives the official Apple Music web player inside a
 hidden Chromium, so playback is the real thing. No DRM hacks: the browser plays
 the audio legally, amtui just gives it a terminal face.
 
