@@ -1,0 +1,62 @@
+name: Attach verified build to release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release draft tag
+        required: true
+      artifact:
+        description: Artifact ID of a successful release build
+        required: true
+      sha256:
+        description: SHA256 of the reviewed artifact ZIP
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      ARTIFACT: ${{ inputs.artifact }}
+      DIGEST: ${{ inputs.sha256 }}
+    steps:
+      - name: Check the release draft and build provenance
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$ARTIFACT" =~ ^[0-9]+$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          gh release view "$TAG" --json isDraft,assets | jq -e '.isDraft and (.assets | length == 0)'
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT" > artifact.json
+          jq -e --arg tag "$TAG" --arg digest "$DIGEST" \
+            '.name == ("amtui-" + $tag) and .digest == ("sha256:" + $digest)' artifact.json
+          run_id=$(jq -r '.workflow_run.id' artifact.json)
+          gh api "repos/$GH_REPO/actions/runs/$run_id" | jq -e \
+            '.conclusion == "success" and .path == ".github/workflows/release.yml" and .event == "workflow_dispatch"'
+      - name: Attach all six archives and checksums without publishing
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" > build.zip
+          echo "$DIGEST  build.zip" | sha256sum -c -
+          files=(amtui-"$TAG"-{darwin,linux}-{amd64,arm64}.tar.gz amtui-"$TAG"-windows-{amd64,arm64}.zip)
+          unzip -q build.zip SHA256SUMS "${files[@]}"
+          diff -u <(printf '%s\n' "${files[@]}" | sort) <(awk '{print $2}' SHA256SUMS | sort)
+          sha256sum -c SHA256SUMS
+          sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          for file in "${files[@]}"; do
+            case "$file" in
+              *.zip) unzip -p "$file" "${file%.zip}/amtui.exe" > binary ;;
+              *.tar.gz) tar -xOzf "$file" "${file%.tar.gz}/amtui" > binary ;;
+            esac
+            go version -m binary > metadata
+            grep -F "vcs.revision=$sha" metadata
+            if [[ "$file" == *-darwin-* ]]; then grep -F 'CGO_ENABLED=1' metadata; fi
+          done
+          gh release upload "$TAG" "${files[@]}" SHA256SUMS
