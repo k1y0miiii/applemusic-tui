@@ -76,14 +76,17 @@ func scrobbleTrack(t engine.Track) lastfm.Track {
 	}
 }
 
-// trackKey identifies a play. Title and artist rather than the MusicKit id
-// because the same track repeated is a second scrobble, and the id would not
-// tell the two apart on its own.
+// IDs distinguish recordings with identical metadata. A loop or two
+// adjacent copies can still share an ID, so track their boundaries too.
 func trackKey(t engine.Track) string {
 	if t.Title == "" {
 		return ""
 	}
-	return t.Artist + "\x00" + t.Title
+	return t.ID + "\x00" + t.Artist + "\x00" + t.Title
+}
+func nextPlay(st engine.State, prev time.Duration, index int) bool {
+	return (st.Pos < 2*time.Second && ((st.QueuePos != index && prev > st.Pos) ||
+		(st.Dur > 4*time.Second && prev >= st.Dur-2*time.Second)))
 }
 
 // advanceScrobble is called once per tick. It returns any command to run —
@@ -99,7 +102,9 @@ func (m *model) advanceScrobble(elapsed time.Duration) tea.Cmd {
 		return nil
 	}
 
-	if key != m.scrKey {
+	restart := nextPlay(m.st, m.scrPos, m.scrIndex)
+	m.scrPos, m.scrIndex = m.st.Pos, m.st.QueuePos
+	if key != m.scrKey || restart {
 		m.scrKey, m.scrPlayed, m.scrDone = key, 0, false
 		m.scrStart = time.Now()
 		client, track := m.scrobbler, scrobbleTrack(now)
@@ -113,7 +118,7 @@ func (m *model) advanceScrobble(elapsed time.Duration) tea.Cmd {
 		}
 	}
 
-	if !m.st.Playing || m.scrDone {
+	if !m.st.Playing || m.st.Initializing || m.badPolls > 0 || m.scrDone {
 		return nil
 	}
 	m.scrPlayed += elapsed
@@ -128,9 +133,9 @@ func (m *model) advanceScrobble(elapsed time.Duration) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := client.Scrobble(ctx, track, started); err != nil {
-			return noteMsg(err.Error())
+			return infoMsg(err.Error())
 		}
-		return noteMsg("scrobbled · " + track.Title)
+		return infoMsg("scrobbled · " + track.Title)
 	}
 }
 

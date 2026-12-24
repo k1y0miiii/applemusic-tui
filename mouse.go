@@ -96,7 +96,19 @@ func (m model) recentTileAt(x, panelW int) int {
 }
 
 func (m model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if m.phase != phaseReady || m.helpOpen || m.acctOpen || m.searchOpen {
+	if m.phase != phaseReady || m.helpOpen || m.acctOpen || m.statsOpen {
+		return m, nil
+	}
+	if m.searchOpen {
+		if msg.Action == tea.MouseActionPress {
+			return m.updateSearchMouse(msg)
+		}
+		return m, nil
+	}
+	if m.activeDisplay() != displayStandard {
+		if msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress {
+			return m.clickSpecialDisplay(msg)
+		}
 		return m, nil
 	}
 	lay := m.layout()
@@ -171,18 +183,78 @@ func (m model) click(msg tea.MouseMsg, lay layout, inQueue, inRecent bool) (tea.
 		kind, id := tr.Kind, tr.ID
 		return m, doCmd(func() error { return eng.Play(kind, id) })
 
+	case msg.Y >= lay.vh+2 && msg.Y < lay.vh+2+lay.lh-1 &&
+		msg.X > lay.leftW && msg.X < m.w-1:
+		rows := lay.lh - 1
+		artCols, _ := m.lyricsArtworkLayout(lay.vw, rows)
+		left := lay.leftW + 1
+		if artCols > 0 {
+			left += artCols + artworkGap
+		}
+		if msg.X >= left {
+			_, start := m.lyricsWindow(rows)
+			return m.seekLyric(start + msg.Y - (lay.vh + 2))
+		}
+
 	case msg.Y == m.h-2 && m.st.Dur > 0:
 		// The transport's second line. Seeking is the one thing a pointer does
 		// better than a keyboard, so it is worth the geometry.
 		barX, barW := m.progressGeometry(m.w - 2)
-		x := msg.X - 1 - barX
-		if x < 0 || x >= barW {
-			return m, nil
+		return m.seekProgress(msg.X-1-barX, barW)
+	}
+	return m, nil
+}
+
+func (m model) clickSpecialDisplay(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if msg.X < 0 || msg.X >= m.w || msg.Y < 0 || msg.Y >= m.h {
+		return m, nil
+	}
+	rows := m.miniRows()
+	if m.activeDisplay() == displayKaraoke {
+		rows = m.karaokeRows()
+	}
+	if msg.Y == rows.progress {
+		prefix, _, width := m.displayProgressGeometry()
+		return m.seekProgress(msg.X-lipgloss.Width(prefix), width)
+	}
+	if msg.Y >= rows.lyrics && msg.Y < rows.lyrics+rows.lyricRows {
+		if m.activeDisplay() == displayMini {
+			return m.seekLyric(m.currentLyric())
 		}
-		m.focus = focusPlayer
-		m.st.Pos = time.Duration(float64(m.st.Dur) * float64(x) / float64(barW))
-		m.wv.reset() // the recorded waveform no longer matches the new position
-		pos := m.st.Pos
+		window := m.karaokeLyricWindow(rows.lyricRows, m.currentLyric())
+		return m.seekLyric(window.lineAt(msg.Y - rows.lyrics))
+	}
+	return m, nil
+}
+
+func (m model) seekLyric(i int) (tea.Model, tea.Cmd) {
+	if !m.ly.Synced || m.lyBusy || m.st.Dur <= 0 || i < 0 || i >= len(m.ly.Lines) {
+		return m, nil
+	}
+	at := m.ly.Lines[i].At
+	if at < 0 {
+		return m, nil
+	}
+	return m.seekDisplayPosition(at - m.lyOffset)
+}
+
+func (m model) seekProgress(col, width int) (tea.Model, tea.Cmd) {
+	if m.st.Dur <= 0 || col < 0 || col >= width {
+		return m, nil
+	}
+	return m.seekDisplayPosition(time.Duration(float64(m.st.Dur) * float64(col) / float64(width)))
+}
+
+func (m model) seekDisplayPosition(pos time.Duration) (tea.Model, tea.Cmd) {
+	if m.audioInitializing() {
+		m.note, m.noteAt = audioInitializingText, m.t
+		return m, nil
+	}
+	pos = min(max(pos, 0), m.st.Dur)
+	m.focus, m.st.Pos = focusPlayer, pos
+	m.wv.reset()
+	m.lyScroll = lyricsScroll{}
+	if eng := m.eng; eng != nil {
 		return m, doCmd(func() error { return eng.SeekTo(pos) })
 	}
 	return m, nil

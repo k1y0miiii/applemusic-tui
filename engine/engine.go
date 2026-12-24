@@ -21,7 +21,9 @@ import (
 
 type Track struct {
 	ID, Title, Artist, Album string
-	Kind                     string // song | album | playlist (for playable results)
+	Kind                     string // song | album | playlist | artist
+	CatalogID                string // corresponding catalog resource for a library item
+	Library                  bool
 	Duration                 time.Duration
 	Art                      string // artwork URL template with {w}/{h} placeholders
 }
@@ -42,7 +44,8 @@ type State struct {
 }
 
 type SearchResults struct {
-	Songs, Albums, Playlists, Recent []Track
+	Songs, Albums, Playlists, Artists, Recent []Track
+	Next                                      map[string]string // continuation by singular resource kind
 }
 
 type windowController interface {
@@ -72,6 +75,10 @@ func profileDir() (string, error) {
 }
 
 func launch(dir string, visible bool) (context.Context, []context.CancelFunc) {
+	return launchContext(context.Background(), dir, visible)
+}
+
+func launchContext(parent context.Context, dir string, visible bool) (context.Context, []context.CancelFunc) {
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.NoFirstRun,
 		chromedp.NoDefaultBrowserCheck,
@@ -102,7 +109,7 @@ func launch(dir string, visible bool) (context.Context, []context.CancelFunc) {
 			chromedp.Flag("window-size", "1000,700"),
 		)
 	}
-	actx, acancel := chromedp.NewExecAllocator(context.Background(), opts...)
+	actx, acancel := chromedp.NewExecAllocator(parent, opts...)
 	ctx, ccancel := chromedp.NewContext(actx)
 	return ctx, []context.CancelFunc{ccancel, acancel}
 }
@@ -113,8 +120,8 @@ func closeAll(cancels []context.CancelFunc) {
 	}
 }
 
-func open(dir string, visible bool) (context.Context, []context.CancelFunc, error) {
-	ctx, cancels := launch(dir, visible)
+func open(parent context.Context, dir string, visible bool) (context.Context, []context.CancelFunc, error) {
+	ctx, cancels := launchContext(parent, dir, visible)
 	if err := chromedp.Run(ctx, chromedp.Navigate("https://music.apple.com/")); err != nil {
 		closeAll(cancels)
 		return nil, nil, fmt.Errorf("launching browser: %w (install Google Chrome — or Microsoft Edge on Windows — or set AMTUI_CHROME to the browser binary)", err)
@@ -281,6 +288,11 @@ const mkSignedOut = mkReady + ` && MusicKit.getInstance().isAuthorized !== true`
 // missing, walks the user through a visible login window. status receives
 // progress messages.
 func Connect(status func(string)) (*Engine, error) {
+	return ConnectContext(context.Background(), status)
+}
+
+// ConnectContext ties both the initial browser and the interactive sign-in to parent.
+func ConnectContext(parent context.Context, status func(string)) (*Engine, error) {
 	dir, err := profileDir()
 	if err != nil {
 		return nil, err
@@ -288,7 +300,7 @@ func Connect(status func(string)) (*Engine, error) {
 	status("launching browser…")
 	// AMTUI_DEBUG=1 keeps the browser visible with DevTools for live poking
 	visible := os.Getenv("AMTUI_DEBUG") != ""
-	ctx, cancels, err := open(dir, visible)
+	ctx, cancels, err := open(parent, dir, visible)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +314,7 @@ func Connect(status func(string)) (*Engine, error) {
 	if !authed {
 		closeAll(cancels)
 		status("login required — sign in to Apple Music in the browser window")
-		vctx, vcancels, err := open(dir, true)
+		vctx, vcancels, err := open(parent, dir, true)
 		if err != nil {
 			return nil, err
 		}
@@ -385,20 +397,22 @@ func (e *Engine) evalJSONLocked(js string, out any) error {
 }
 
 type jsTrack struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Artist string `json:"artist"`
-	Album  string `json:"album"`
-	Kind   string `json:"kind"`
-	DurMs  int    `json:"durMs"`
-	Art    string `json:"art"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Artist    string `json:"artist"`
+	Album     string `json:"album"`
+	Kind      string `json:"kind"`
+	DurMs     int    `json:"durMs"`
+	Art       string `json:"art"`
+	CatalogID string `json:"catalogID"`
+	Library   bool   `json:"library"`
 }
 
 func (t jsTrack) track() Track {
 	return Track{
 		ID: t.ID, Title: t.Title, Artist: t.Artist, Album: t.Album, Kind: t.Kind,
 		Duration: time.Duration(t.DurMs) * time.Millisecond,
-		Art:      t.Art,
+		Art:      t.Art, CatalogID: t.CatalogID, Library: t.Library,
 	}
 }
 
@@ -411,6 +425,16 @@ func tracks(ts []jsTrack) []Track {
 }
 
 func (e *Engine) State() (State, error) {
+	return e.readState(true)
+}
+
+// Snapshot lets a second observer inspect playback without consuming errors
+// or manipulating the window owned by the main poller.
+func (e *Engine) Snapshot() (State, error) {
+	return e.readState(false)
+}
+
+func (e *Engine) readState(primary bool) (State, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var raw struct {
@@ -430,10 +454,16 @@ func (e *Engine) State() (State, error) {
 		QueuePos     int       `json:"queuePos"`
 		Queue        []jsTrack `json:"queue"`
 	}
-	if err := e.evalJSONLocked(stateJS, &raw); err != nil {
+	js := snapshotJS
+	if primary {
+		js = stateJS
+	}
+	if err := e.evalJSONLocked(js, &raw); err != nil {
 		return State{}, err
 	}
-	e.updateWindowLifecycleLocked(raw.EngineReady, raw.HiddenStall)
+	if primary {
+		e.updateWindowLifecycleLocked(raw.EngineReady, raw.HiddenStall)
+	}
 	st := State{
 		Authed:       raw.Authed,
 		Playing:      raw.Playing,
@@ -510,18 +540,20 @@ func (e *Engine) QueueLater(kind, id string) error {
 
 func (e *Engine) results(js string) (SearchResults, error) {
 	var raw struct {
-		Songs     []jsTrack `json:"songs"`
-		Albums    []jsTrack `json:"albums"`
-		Playlists []jsTrack `json:"playlists"`
-		Recent    []jsTrack `json:"recent"`
-		Err       string    `json:"err"` // Apple refused the query and said why
+		Songs     []jsTrack         `json:"songs"`
+		Albums    []jsTrack         `json:"albums"`
+		Playlists []jsTrack         `json:"playlists"`
+		Artists   []jsTrack         `json:"artists"`
+		Recent    []jsTrack         `json:"recent"`
+		Next      map[string]string `json:"next"`
+		Err       string            `json:"err"` // Apple refused the query and said why
 	}
 	if err := e.evalJSON(js, &raw); err != nil {
 		return SearchResults{}, err
 	}
 	res := SearchResults{
 		Songs: tracks(raw.Songs), Albums: tracks(raw.Albums),
-		Playlists: tracks(raw.Playlists), Recent: tracks(raw.Recent),
+		Playlists: tracks(raw.Playlists), Artists: tracks(raw.Artists), Recent: tracks(raw.Recent), Next: raw.Next,
 	}
 	if raw.Err != "" {
 		// Whatever did come back is still worth showing alongside the reason.

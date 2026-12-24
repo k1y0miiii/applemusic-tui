@@ -1,4 +1,4 @@
-# applemusic-tui — Apple Music in your terminal, on macOS **and** Linux
+# applemusic-tui — Apple Music in your terminal, on macOS, Linux and Windows
 
 **English** · [Русский](README.ru.md)
 
@@ -23,7 +23,7 @@ which changes what is possible:
 
 - **Linux, not just macOS.** The same Go binary runs on both. (Linux support is
   newer — see the note under [Requirements](#requirements).)
-- **The full catalog, in the terminal.** Search songs, albums and playlists
+- **The full catalog, in the terminal.** Search songs, albums, artists and playlists
   straight from MusicKit — no desktop app in the loop.
 - **A real spectrum visualizer.** Actual system-audio PCM through an FFT, not a
   decorative animation.
@@ -33,7 +33,7 @@ which changes what is possible:
 
 ## Features
 
-- **Full Apple Music catalog** — search songs, albums and playlists, plus your
+- **Full Apple Music catalog** — search songs, albums, artists and playlists, plus your
   recently played, straight from MusicKit.
 - **Queue** — jump to any track, append to queue, play next.
 - **Recently played** — a cover grid under the queue: your last ten albums,
@@ -101,10 +101,9 @@ through the system mixer (the web player serves AAC 256; no lossless).
 > special workspace (Wayland forbids offscreen positioning); other Wayland
 > compositors may leave the window visible for now.
 
-> Windows is now built and tested in CI, but there is still no system-audio
-> capture backend, so the visualizer always runs in its labeled simulated
-> mode. Use Windows Terminal — the legacy console does not render the TUI
-> correctly. From Git Bash, run it with `winpty amtui`.
+> On Windows the visualizer uses WASAPI loopback on the default output
+> with a float32 mix. When capture is unavailable it switches to SIMULATED.
+> Use Windows Terminal or run `winpty amtui` from Git Bash.
 
 ## Install
 
@@ -202,6 +201,12 @@ required.
 | `R` | Reload the web player if it wedges |
 | `/` | Open search |
 | `q` / `Ctrl+C` | Quit |
+| `d` / `J` / `K` | Remove / move down / move up in queue. Current track is protected |
+| `M` / `L` | Mini player / karaoke. Mini is automatic below 70×22 |
+| `[` / `]` | Shift lyrics by 250 ms. Click a synced line to seek |
+| `S` | Sleep timer for 15, 30, 60 minutes or off |
+| `H` / `U` | Local statistics / restore and play saved queue |
+| `?`, then `Tab` | Second help page |
 
 ### Mouse
 
@@ -213,14 +218,54 @@ scroll the wheel over the queue or the cover grid to move the selection.
 | Key | Action |
 | --- | --- |
 | typing | Edit the query |
-| `Enter` | In input: search (empty query — your library) · In list: play selection |
-| `Tab` | Next tab: RECENT / SONGS / ALBUMS / PLAYLISTS |
+| `Enter` | In input: search (empty query — your library) · Play a song or open an artist, album or playlist |
+| `Tab` | Next tab: RECENT / SONGS / ALBUMS / PLAYLISTS / ARTISTS |
 | `↓` `↑` / `j` `k` | Move through results (`↓` from the input dives into the list) |
 | `a` / `A` | Add to the end of the queue / play next |
-| `Esc` | Close search |
+| `p` | Play selection or the entire open album / playlist |
+| `f` / `l` | Add to Apple Music favorites / library |
+| `PgUp` / `PgDn`, wheel | Scroll results. More load near the end of the list |
+| `Esc` | Back or close search |
 
 <p align="center"><img src="docs/media/search.png" alt="Search overlay" width="800"></p>
 <p align="center"><img src="docs/media/lyrics.png" alt="Queue, live visualizer and synced lyrics" width="800"></p>
+
+## Control from another terminal
+
+Start the usual player or run `amtui daemon` in the foreground without
+the TUI, for example in tmux. Sign-in requires a graphical desktop.
+Run these commands as the same user in a second terminal.
+
+```sh
+amtui search "Massive Attack"
+amtui play
+amtui now-playing --json
+amtui lyrics
+amtui next
+amtui prev
+amtui sleep 20m
+amtui sleep status
+amtui sleep off
+amtui pause
+amtui stop
+```
+
+For a specific item use `amtui play song ID`, also available with `album`
+and `playlist`. The `stop` command exits the player. Commands use an
+authenticated loopback TCP endpoint. For optional Discord Rich Presence set
+`AMTUI_DISCORD_CLIENT_ID` to your Discord application ID before launch.
+The player shares the title, artist and timing with the local Discord client.
+
+## Local data
+
+See [example configuration](docs/config.example.toml) for custom `[keys]`.
+To use TUI history set `enabled = true` under `[history]`. The local SQLite
+file `history.db` stores titles, artists, albums, start times and time heard.
+It is shared across Apple IDs using the same config directory and persists
+after sign-out. Set `save_queue = true` under `[playback]` to save song IDs
+and position to `queue.json` on TUI exit. Sign-out clears the saved queue.
+Restoring requires tracks available in Apple Music. Both options default to
+off. Fetched lyrics are cached under `amtui/lyrics` in the user cache directory.
 
 ## Visualizer
 

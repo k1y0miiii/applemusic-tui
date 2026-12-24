@@ -3,14 +3,18 @@ package engine
 // MusicKit JS snippets evaluated in the music.apple.com page context.
 // Action snippets end with `return true` so Evaluate always has a value.
 
-const stateJS = `(async () => {
+const stateJS = statePrefix + "window.__amtuiErr = '';" + stateBody
+const snapshotJS = statePrefix + stateBody
+const statePrefix = `(async () => {
   const mk = MusicKit.getInstance();
   const err = window.__amtuiErr || '';
-  window.__amtuiErr = '';
+  `
+const stateBody = `
   const fmt = (x) => {
     const a = (x && x.attributes) || {};
     return {
       id: String((x && x.id) || (a.playParams && a.playParams.id) || ''),
+      kind: (x && x.type || '').replace(/^library-/, '').replace(/s$/, '') || 'song',
       title: a.name || '',
       artist: a.artistName || '',
       album: a.albumName || '',
@@ -78,7 +82,7 @@ const stateJS = `(async () => {
     repeat: mk.repeatMode || 0,
     now: mk.nowPlayingItem ? fmt(mk.nowPlayingItem) : null,
     queuePos: q ? q.position : -1,
-    queue: q ? q.items.slice(0, 200).map(fmt) : [],
+    queue: q ? q.items.map(fmt) : [],
   });
 })()`
 
@@ -283,9 +287,9 @@ const repeatJS = `(() => {
   return true;
 })()`
 
-// Jump by walking the already-resolved queue. A skip changes queue.position in
-// ~50 ms but its Promise may never settle, so observe position directly.
-// Repeated Enter updates one pending target instead of spawning races.
+// Jump by index when supported, or walk the resolved queue using skip.
+// Observe queue.position because transport promises can stay pending.
+// Repeated Enter updates the target of an in-progress jump.
 const jumpJS = `(() => {
   ` + trapJS + playerWaitJS + `
   const mk = MusicKit.getInstance();
@@ -299,23 +303,32 @@ const jumpJS = `(() => {
   const jump = async () => {
     try {
       await waitForColdStart(mk);
+      if (mk.queue !== q) return;
+      const initialTarget = window.__amtuiJumpTarget;
+      if (typeof mk.changeToMediaAtIndex === 'function') {
+        let target = initialTarget;
+        while (target !== mk.queue.position) {
+          trap('jump')(mk.changeToMediaAtIndex(target));
+          await waitFor(() => mk.queue !== q || mk.queue.position === target, 3000, 'queue position');
+          if (mk.queue !== q) return;
+          target = window.__amtuiJumpTarget;
+        }
+        return;
+      }
       let guard = 0;
-      while (guard++ < 200) {
+      while (guard++ < q.items.length * 2) {
         const target = window.__amtuiJumpTarget | 0;
         const queue = mk.queue;
-        if (!queue || target < 0 || target >= queue.items.length) {
+        if (queue !== q) return;
+        if (target < 0 || target >= queue.items.length) {
           throw new Error('jump target left the queue');
         }
         const before = queue.position | 0;
         if (before === target) return;
-        try {
-          const pending = before < target
-            ? mk.skipToNextItem()
-            : mk.skipToPreviousItem();
-          trap('jump step')(pending);
-        } catch (e) {
-          throw e;
-        }
+        const pending = before < target
+          ? mk.skipToNextItem()
+          : mk.skipToPreviousItem();
+        trap('jump step')(pending);
         await waitFor(
           () => !!mk.queue && (mk.queue.position | 0) !== before,
           3000,
@@ -331,25 +344,8 @@ const jumpJS = `(() => {
   return true;
 })()`
 
-const playItemJS = `(() => {
-  const mk = MusicKit.getInstance();
-  const generation = window.__amtuiPlayGeneration =
-    (window.__amtuiPlayGeneration | 0) + 1;
-  const reportSetQueueError = (e) => {
-    if (window.__amtuiPlayGeneration === generation) {
-      window.__amtuiErr = 'setQueue: ' + ((e && e.message) || e);
-    }
-  };
-  try {
-    const setQueuePending = mk.setQueue({ %s: %s, startPlaying: true });
-    if (setQueuePending && setQueuePending.catch) {
-      setQueuePending.catch(reportSetQueueError);
-    }
-  } catch (e) {
-    reportSetQueueError(e);
-  }
-  try { mk.autoplayEnabled = true; } catch (e) {}
-  const watchdog = async () => {
+const playbackWatchdogJS = `
+  const watchPlayback = (mk, generation) => setTimeout(async () => {
     const superseded = () => window.__amtuiPlayGeneration !== generation;
     const reportRecoveryError = (e) => {
       if (!superseded()) {
@@ -429,8 +425,28 @@ const playItemJS = `(() => {
     } finally {
       if (ownsRecovery) window.__amtuiRecovering = false;
     }
+  }, 0);
+`
+
+const playItemJS = `(() => {` + playbackWatchdogJS + `
+  const mk = MusicKit.getInstance();
+  const generation = window.__amtuiPlayGeneration =
+    (window.__amtuiPlayGeneration | 0) + 1;
+  const reportSetQueueError = (e) => {
+    if (window.__amtuiPlayGeneration === generation) {
+      window.__amtuiErr = 'setQueue: ' + ((e && e.message) || e);
+    }
   };
-  setTimeout(watchdog, 0);
+  try {
+    const setQueuePending = mk.setQueue({ %s: %s, startPlaying: true });
+    if (setQueuePending && setQueuePending.catch) {
+      setQueuePending.catch(reportSetQueueError);
+    }
+  } catch (e) {
+    reportSetQueueError(e);
+  }
+  try { mk.autoplayEnabled = true; } catch (e) {}
+  watchPlayback(mk, generation);
   return true;
 })()`
 
@@ -443,80 +459,4 @@ const queueLaterJS = `(() => {
   ` + trapJS + `
   trap('playLater')(MusicKit.getInstance().playLater({ %s: %s }));
   return true;
-})()`
-
-const libraryJS = `(async () => {
-  const mk = MusicKit.getInstance();
-  // An account without an active subscription is answered with a 400 that
-  // MusicKit resolves rather than throws — the body carries errors instead of
-  // data. Swallowing that into an empty list is how "no subscription" used to
-  // reach the user as a blank library with nothing to explain it.
-  const problems = [];
-  const get = async (path, params) => {
-    try {
-      const r = await mk.api.music(path, params);
-      const body = (r && r.data) || {};
-      const bad = (body.errors || (r && r.errors) || [])[0];
-      if (bad) {
-        // detail names the missing privilege; messageForDisplay is just
-        // "insufficient privileges", which tells the user nothing.
-        problems.push(bad.detail || bad.messageForDisplay || bad.title || 'request failed');
-        return [];
-      }
-      return body.data || [];
-    } catch (e) {
-      problems.push((e && e.message) || String(e));
-      return [];
-    }
-  };
-  const [albums, playlists, recent] = await Promise.all([
-    get('/v1/me/library/albums', { limit: 100 }),
-    get('/v1/me/library/playlists', { limit: 100 }),
-    get('/v1/me/recent/played', { limit: 10 }), // API max is 10 for this endpoint
-  ]);
-  const item = (kind) => (x) => ({
-    id: String(x.id), kind,
-    title: (x.attributes && x.attributes.name) || '',
-    artist: (x.attributes && (x.attributes.artistName || x.attributes.curatorName)) || '',
-    album: '', durMs: 0,
-    // Template URL with {w}/{h} placeholders; the Go side picks the size.
-    art: (x.attributes && x.attributes.artwork && x.attributes.artwork.url) || '',
-  });
-  const rec = recent.map((x) => {
-    const t = x.type || '';
-    const kind = t.includes('album') ? 'album'
-      : t.includes('playlist') ? 'playlist'
-      : t.includes('song') ? 'song' : '';
-    return item(kind)(x);
-  }).filter((x) => x.kind);
-  return JSON.stringify({
-    songs: [], recent: rec,
-    albums: albums.map(item('album')),
-    playlists: playlists.map(item('playlist')),
-    err: problems[0] || '',
-  });
-})()`
-
-const searchJS = `(async () => {
-  const mk = MusicKit.getInstance();
-  const sf = mk.storefrontId || 'us';
-  const r = await mk.api.music('/v1/catalog/' + sf + '/search',
-    { term: %s, types: 'songs,albums,playlists', limit: 12 });
-  const res = (r.data && r.data.results) || {};
-  const song = (s) => ({
-    id: String(s.id), kind: 'song',
-    title: s.attributes.name, artist: s.attributes.artistName || '',
-    album: s.attributes.albumName || '', durMs: s.attributes.durationInMillis || 0,
-  });
-  const item = (kind) => (x) => ({
-    id: String(x.id), kind, title: x.attributes.name,
-    artist: x.attributes.artistName || x.attributes.curatorName || '',
-    album: '', durMs: 0,
-  });
-  return JSON.stringify({
-    recent: [],
-    songs: ((res.songs || {}).data || []).map(song),
-    albums: ((res.albums || {}).data || []).map(item('album')),
-    playlists: ((res.playlists || {}).data || []).map(item('playlist')),
-  });
 })()`

@@ -36,3 +36,41 @@ wave  = true   # progress bar drawn as the played waveform
 enabled = true
 # Hide the cover when fewer than this many columns would be left for lyrics.
 min_lyrics_width = 30
+
+[playback]
+# Save ordered song IDs and playback time on normal TUI exit. U restores
+# the saved queue and starts playback. Signing out clears the snapshot.
+save_queue = false
+
+[history]
+# Store local listening time in history.db (SQLite). H opens the report.
+# This is per local configuration directory, shared across Apple sign-ins.
+enabled = false
+
+[keys]
+# Single printable characters, case-sensitive. "space" also works.
+# An occupied key swaps actions. j, k, h, l, P and 0 are reserved.
+# Changes apply to the player. Search input and Ctrl+C stay unchanged.
+# play_pause = "space"
+# next = "n"
+# previous = "p"
+# shuffle = "s"
+# repeat = "r"
+# search = "/"
+# mini = "M"
+# lyrics = "L"
+# offset_down = "["
+# offset_up = "]"
+# remove = "d"
+# move_down = "J"
+# move_up = "K"
+# restore = "U"
+# stats = "H"
+# sleep = "S"
+# theme = "t"
+# visualizer = "v"
+# equalizer = "Q"
+# reload = "R"
+# account = "a"
+# help = "?"
+# quit = "q"

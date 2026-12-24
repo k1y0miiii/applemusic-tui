@@ -12,13 +12,13 @@ import (
 func accountCmd(eng *engine.Engine) tea.Cmd {
 	return func() tea.Msg {
 		acct, err := eng.Account()
-		return accountMsg{acct: acct, err: err}
+		return accountMsg{eng: eng, acct: acct, err: err}
 	}
 }
 
 func signOutCmd(eng *engine.Engine) tea.Cmd {
 	return func() tea.Msg {
-		return signedOutMsg{err: eng.SignOut()}
+		return signedOutMsg{eng: eng, err: eng.SignOut()}
 	}
 }
 

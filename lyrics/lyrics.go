@@ -36,8 +36,15 @@ type result struct {
 }
 
 // Fetch looks the track up on LRCLIB and returns the best match:
-// synced with a close duration first, any synced second, plain third.
+// synced with a close duration first, any synced second, plain third. Successful
+// matches are reused from the local cache.
 func Fetch(ctx context.Context, artist, title string, dur time.Duration) (Lyrics, error) {
+	return fetchCached(ctx, cachePath(artist, title, dur), func(ctx context.Context) (Lyrics, error) {
+		return fetchRemote(ctx, artist, title, dur)
+	})
+}
+
+func fetchRemote(ctx context.Context, artist, title string, dur time.Duration) (Lyrics, error) {
 	q := url.Values{"track_name": {title}, "artist_name": {artist}}
 	req, err := http.NewRequestWithContext(ctx,
 		http.MethodGet, "https://lrclib.net/api/search?"+q.Encode(), nil)

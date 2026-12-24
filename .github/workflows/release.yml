@@ -18,7 +18,7 @@ jobs:
   # CoreAudio visualizer and so cannot be cross-compiled from Linux, while the
   # linux and windows targets are pure Go and cross-compile from anywhere.
   release:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -70,6 +70,26 @@ jobs:
         env:
           VERSION: ${{ steps.v.outputs.version }}
         run: make dist VERSION="$VERSION"
+
+      - name: Verify release archives and macOS audio capture
+        working-directory: dist
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c SHA256SUMS
+          for arch in arm64 amd64; do
+            test -s "amtui-$VERSION-linux-$arch.tar.gz"
+            test -s "amtui-$VERSION-windows-$arch.zip"
+            name="amtui-$VERSION-darwin-$arch"
+            tar -xzf "$name.tar.gz" -C "$RUNNER_TEMP" "$name/amtui"
+            binary="$RUNNER_TEMP/$name/amtui"
+            go version -m "$binary" > "$RUNNER_TEMP/$arch.info"
+            grep -F 'CGO_ENABLED=1' "$RUNNER_TEMP/$arch.info"
+            grep -F "GOARCH=$arch" "$RUNNER_TEMP/$arch.info"
+            otool -L "$binary" | grep -F '/CoreAudio.framework/'
+            nm -u "$binary" | grep -F '_AudioHardwareCreateProcessTap'
+          done
 
       - uses: actions/upload-artifact@v4
         with:

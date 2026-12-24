@@ -114,7 +114,7 @@ func helpWidths() (keys, action int) {
 	return keys, action
 }
 
-func renderHelpColumn(sections []helpSection, keyWidth, width int) []string {
+func (m model) renderHelpColumn(sections []helpSection, keyWidth, width int) []string {
 	pink := lipgloss.NewStyle().Foreground(accentHi)
 	dim := lipgloss.NewStyle().Foreground(fgDim)
 
@@ -125,7 +125,23 @@ func renderHelpColumn(sections []helpSection, keyWidth, width int) []string {
 		}
 		lines = append(lines, pad(" "+pink.Bold(true).Render(section.title), width))
 		for _, e := range section.entries {
-			key := pad(e.keys, keyWidth)
+			label := e.keys
+			if section.title != "IN SEARCH" {
+				switch label {
+				case "space":
+					label = m.shortcut(" ")
+				case "n / p":
+					label = m.shortcut("n") + " / " + m.shortcut("p")
+				case "q / ctrl+c":
+					label = m.shortcut("q") + " / ctrl+c"
+				default:
+					label = m.shortcut(label)
+				}
+				if label == " " {
+					label = "space"
+				}
+			}
+			key := pad(label, keyWidth)
 			lines = append(lines, pad("  "+pink.Render(key)+"  "+dim.Render(e.action), width))
 		}
 	}
@@ -143,8 +159,8 @@ func (m model) helpView() string {
 	colWidth = min(colWidth, max(12, (m.w-6)/2-1))
 
 	left, right := helpColumns()
-	leftLines := renderHelpColumn(left, keyWidth, colWidth)
-	rightLines := renderHelpColumn(right, keyWidth, colWidth)
+	leftLines := m.renderHelpColumn(left, keyWidth, colWidth)
+	rightLines := m.renderHelpColumn(right, keyWidth, colWidth)
 
 	var body []string
 	for i := 0; i < max(len(leftLines), len(rightLines)); i++ {
@@ -161,7 +177,7 @@ func (m model) helpView() string {
 	}
 
 	iw := lipgloss.Width(body[0])
-	content := strings.Join(body, "\n") + "\n\n" + pad(faint.Render(" any key closes"), iw)
+	content := strings.Join(body, "\n") + "\n\n" + pad(faint.Render(" tab more · any other key closes"), iw)
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).BorderForeground(accent).
 		Width(iw).Render(content)
