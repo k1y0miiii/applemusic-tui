@@ -5,6 +5,14 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      intel:
+        description: "Use the Intel macOS runner when the Arm queue is busy"
+        type: boolean
+        default: false
+      build_tag:
+        description: "Build the existing tag named by version instead of the selected branch"
+        type: boolean
+        default: false
       version:
         description: "Version label for a dry-run build (no release is published)"
         required: false
