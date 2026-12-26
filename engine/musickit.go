@@ -34,9 +34,15 @@ const stateBody = dialogJS + `
     };
   };
   const q = mk.queue;
-  const store = mk._playbackController && mk._playbackController.storekit;
-  const filter = store && typeof store.restrictedEnabled === 'boolean'
-    ? store.restrictedEnabled : mk.isRestricted;
+  // Read back the live setting. Older MusicKit builds only expose it on
+  // StoreKit, and isRestricted can still reflect an earlier sign-in.
+  let filter;
+  try { filter = mk.restrictedEnabled; } catch (e) {}
+  if (typeof filter !== 'boolean') {
+    const store = mk._playbackController && mk._playbackController.storekit;
+    filter = store && typeof store.restrictedEnabled === 'boolean'
+      ? store.restrictedEnabled : mk.isRestricted;
+  }
   const mip = (mk.services && mk.services.mediaItemPlayback) || mk._mediaItemPlayback;
   const cp = mip && mip._currentPlayer;
   const audio = document.querySelector('audio');
@@ -209,10 +215,15 @@ const playPauseJS = `(() => {
   return true;
 })()`
 
-// autoplayJS turns on Apple Music's infinity autoplay: when the queue runs
-// out, MusicKit keeps appending similar tracks (like the web player's ∞).
-const autoplayJS = `(() => {
-  try { MusicKit.getInstance().autoplayEnabled = true; } catch (e) {}
+// Apply the web player's preferences once per startup or reload. Guard
+// against creating a shadow property on SDKs without restrictedEnabled.
+// A rejected preference must not prevent the other one from being set.
+const configurePlayerJS = `(() => {
+  const mk = MusicKit.getInstance();
+  try {
+    if ('restrictedEnabled' in mk) mk.restrictedEnabled = false;
+  } catch (e) {}
+  try { mk.autoplayEnabled = true; } catch (e) {}
   return true;
 })()`
 

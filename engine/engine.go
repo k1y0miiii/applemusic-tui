@@ -339,6 +339,15 @@ const mkReady = `typeof MusicKit !== 'undefined' && !!MusicKit.getInstance()`
 const mkAuthorized = mkReady + ` && MusicKit.getInstance().isAuthorized === true`
 const mkSignedOut = mkReady + ` && MusicKit.getInstance().isAuthorized !== true`
 
+func configurePlayer(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := chromedp.Run(ctx, chromedp.Evaluate(configurePlayerJS, nil)); err != nil {
+		return fmt.Errorf("configuring MusicKit: %w", err)
+	}
+	return nil
+}
+
 // Connect launches the mostly-offscreen browser and, if the session is
 // missing, walks the user through a visible login window. status receives
 // progress messages.
@@ -394,8 +403,10 @@ func ConnectContext(parent context.Context, status func(string)) (*Engine, error
 		}
 		ctx, cancels = vctx, vcancels
 	}
-	var ok bool
-	_ = chromedp.Run(ctx, chromedp.Evaluate(autoplayJS, &ok))
+	if err := configurePlayer(ctx); err != nil {
+		closeAll(cancels)
+		return nil, err
+	}
 	status("connected")
 	e := &Engine{
 		ctx:     ctx,
@@ -715,9 +726,7 @@ func (e *Engine) Reload() error {
 	if err := poll(e.ctx, mkReady, 60*time.Second, "reload"); err != nil {
 		return err
 	}
-	var ok bool
-	_ = chromedp.Run(e.ctx, chromedp.Evaluate(autoplayJS, &ok))
-	return nil
+	return configurePlayer(e.ctx)
 }
 
 func jsStr(s string) string {

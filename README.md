@@ -214,8 +214,11 @@ excludes them from the remaining time. MusicKit may remove restricted songs
 before the queue reaches amtui. You can still see their markers in search
 and album or playlist details. An Explicit label alone does not block a song.
 
-Press **a** to check the MusicKit filter for the web profile and the
-current queue. Press **Esc** to close the panel. If only the queue filter
+On startup after sign-in and on **R** reload, amtui asks MusicKit to turn
+off the explicit content filter (`restrictedEnabled = false`). MusicKit may
+save this preference in the browser profile. Apple can still restrict
+individual tracks. Press **a** to check the actual web profile and queue
+filters. Press **Esc** to close the panel. If only the queue filter
 is on, select the album or playlist again to rebuild the queue.
 
 If playback stays at 0:00, press **B** in the main view. The player uses
