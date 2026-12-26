@@ -704,7 +704,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case skip != nil:
 					m.note = "🚫 Skipping restricted track"
 				case unavailableError(m.st.Err):
-					m.note = "mk-160 · Cannot load audio · check Apple Music"
+					m.note = "mk-160 · Cannot load audio · " + m.shortcut("a") + " check account"
 					if !m.st.BrowserVisible {
 						m.note += " · " + m.shortcut("B") + " browser"
 					}
@@ -830,6 +830,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.acctLoading = false
 		if msg.err == nil {
 			m.acct = msg.acct
+		} else {
+			m.acct.ExplicitRestricted = nil
 		}
 		// A failed lookup is not worth a banner: the overlay still shows
 		// "signed in" and the one thing it is there for still works.

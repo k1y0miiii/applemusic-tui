@@ -73,10 +73,27 @@ func (m model) accountLines() []string {
 	if m.st.WebSettings {
 		label = "Web settings"
 	}
-	return []string{who, where, label + " · profile " + filter(m.st.ProfileFilter) + " · queue " + filter(m.st.QueueFilter)}
+	status := "unknown"
+	switch {
+	case m.acctLoading:
+		status = "checking…"
+	case m.acct.ExplicitRestricted != nil && *m.acct.ExplicitRestricted:
+		status = "restricted"
+	case m.acct.ExplicitRestricted != nil:
+		status = "no restriction listed"
+	}
+	return []string{who, where, label + " · profile " + filter(m.st.ProfileFilter) + " · queue " + filter(m.st.QueueFilter),
+		"Explicit on web account · " + status}
 }
 
 func (m model) filterHint() string {
+	if !m.acctLoading && m.acct.ExplicitRestricted != nil && *m.acct.ExplicitRestricted {
+		prefix := ""
+		if !m.st.BrowserVisible {
+			prefix = m.shortcut("B") + " browser · "
+		}
+		return prefix + "Content Restrictions On → Explicit"
+	}
 	if m.st.ProfileFilter != nil && !*m.st.ProfileFilter && m.st.QueueFilter != nil && *m.st.QueueFilter {
 		return "Select the album or playlist again to refresh the queue"
 	}
@@ -100,9 +117,9 @@ func (m model) accountView() string {
 
 	// The box fits its own content; a fixed width would start truncating the
 	// first time someone has a long profile name.
-	iw := lipgloss.Width(hint)
-	for _, s := range []string{" " + lines[0], " " + lines[1], " " + lines[2], " " + m.filterHint(), action} {
-		iw = max(iw, lipgloss.Width(s))
+	iw := max(lipgloss.Width(hint), lipgloss.Width(action), 1+lipgloss.Width(m.filterHint()))
+	for _, line := range lines {
+		iw = max(iw, 1+lipgloss.Width(line))
 	}
 	iw = min(iw, max(20, m.w-6))
 
@@ -110,8 +127,8 @@ func (m model) accountView() string {
 		pad(" "+pink.Bold(true).Render(lines[0]), iw),
 		pad(" "+dim.Render(lines[1]), iw),
 		pad(" "+dim.Render(lines[2]), iw),
+		pad(" "+dim.Render(lines[3]), iw),
 		pad(" "+faint.Render(m.filterHint()), iw),
-		pad("", iw),
 		pad(pink.Render(action), iw),
 		pad("", iw),
 		pad(faint.Render(hint), iw),

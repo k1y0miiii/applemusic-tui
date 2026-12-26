@@ -206,3 +206,59 @@ func TestUnavailablePlaybackAndLateRejection(t *testing.T) {
 		t.Fatalf("stale playback error affected new song: %+v %v", st, err)
 	}
 }
+
+func TestWebAccountRestrictionIsIndependentOfPlayer(t *testing.T) {
+	ctx := testPage(t)
+	e := &Engine{ctx: ctx}
+	eval(t, ctx, `
+	  const mk = {isAuthorized:true, restrictedEnabled:false, queue:{items:[],isRestricted:false},
+	    api:{music: async path => {
+	      if (path === '/v1/me/social-profile') throw Error('no profile');
+	      if (path === '/v1/me/storefront') return {data:{data:[{id:'us'}]}};
+	      if (path !== '/v1/me/account') throw Error('unexpected path');
+	      window.accountLookups++;
+	      return {data:{data:[{attributes:await window.readAccount()}]}};
+	    }}
+	  };
+	  window.accountLookups=0;
+	  window.MusicKit={getInstance:()=>mk};
+	`, nil)
+	if _, err := e.State(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+	var lookups int
+	eval(t, ctx, "window.accountLookups", &lookups)
+	if lookups != 0 {
+		t.Fatal("polling fetched the account")
+	}
+	for _, tc := range []struct {
+		name, body string
+		want       *bool
+	}{
+		{"blocked despite profile off", `({restrictions:{music:"explicit"}})`, new(true)},
+		{"no restriction listed", `({restrictions:{}})`, new(false)},
+		{"missing", `({})`, nil},
+		{"different schema", `({restrictions:{music:"unknown"}})`, nil},
+		{"malformed", `({restrictions:[]})`, nil},
+		{"request rejected", `Promise.reject(Error("denied"))`, nil},
+		{"no response", `new Promise(()=>{})`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eval(t, ctx, "window.readAccount=()=>"+tc.body+";void 0", nil)
+			a, err := e.Account()
+			if err != nil || a.Country != "us" || a.Name != "" {
+				t.Fatalf("profile fallback: %+v %v", a, err)
+			}
+			got := a.ExplicitRestricted
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Fatalf("restriction = %v, want %v", got, tc.want)
+			}
+			if st, err := e.State(); err != nil || st.RestrictExplicit() {
+				t.Fatalf("unexpected filter change: %+v %v", st, err)
+			}
+		})
+	}
+}

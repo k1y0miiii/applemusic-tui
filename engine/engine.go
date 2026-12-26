@@ -684,6 +684,9 @@ type Account struct {
 	Handle     string `json:"handle"`
 	Storefront string `json:"storefront"` // "United States"
 	Country    string `json:"country"`    // "us"
+
+	// Nil when Apple omitted the restrictions object or the lookup failed.
+	ExplicitRestricted *bool `json:"explicitRestricted"`
 }
 
 func (e *Engine) Account() (Account, error) {

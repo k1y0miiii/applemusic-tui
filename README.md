@@ -241,6 +241,18 @@ error alone does not establish a parental control restriction. A ⚠ in the
 queue marks an item that MusicKit reports as unavailable. Select the song
 again from search to retry it.
 
+Open **a** to check `Explicit on web account`. Each time the panel opens,
+amtui asks Apple whether the account restricts explicit music on the web.
+`restricted` means Apple reports a restriction. `no restriction listed`
+means the response lists no music restriction. Missing or unrecognized
+data shows as `unknown`. This status alone never blocks a playback attempt.
+
+If Apple still reports a restriction with parental controls off, open
+**Shift+B** → Parental Controls, turn on Content Restrictions and select
+Music and Podcasts → Explicit if permitted for your account. Reopen **a**
+and select the song again from search. Turning the switch off may reset
+the web player to Clean.
+
 To restore the previous behavior, run `AMTUI_WEB_SETTINGS=0 amtui`.
 At startup and after **R**, amtui asks MusicKit to turn off the explicit
 filter. It also enables autoplay once playback starts. MusicKit may save

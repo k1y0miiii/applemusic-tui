@@ -126,9 +126,8 @@ const stateBody = dialogJS + `
   });
 })()`
 
-// accountJS reads who is signed in. The social profile is the only place Apple
-// puts a name — /v1/me/account carries an avatar and nothing else — and a user
-// who never created one has no profile, which is not an error, just no name.
+// Account details are loaded only when the panel opens. Read the web
+// account restriction separately from MusicKit's local and queue flags.
 const accountJS = `(async () => {
   const mk = MusicKit.getInstance();
   const first = async (path) => {
@@ -140,11 +139,23 @@ const accountJS = `(async () => {
       return null;
     }
   };
-  const profile = await first('/v1/me/social-profile');
-  const store = await first('/v1/me/storefront');
+  const [profile, store, account] = await Promise.all([
+    first('/v1/me/social-profile'),
+    first('/v1/me/storefront'),
+    Promise.race([first('/v1/me/account'), new Promise(resolve => setTimeout(resolve, 2000, null))]),
+  ]);
+  const restrictions = account?.attributes?.restrictions;
+  // Apple reports {music:"explicit"} when explicit songs are blocked
+  // and {} when no restriction is listed. Never infer access from an error.
+  let explicitRestricted = null;
+  if (restrictions && typeof restrictions === 'object' && !Array.isArray(restrictions)) {
+    if (restrictions.music === 'explicit') explicitRestricted = true;
+    else if (!('music' in restrictions)) explicitRestricted = false;
+  }
   const pa = (profile && profile.attributes) || {};
   const sa = (store && store.attributes) || {};
   return JSON.stringify({
+    explicitRestricted,
     name: pa.name || '',
     handle: pa.handle || '',
     storefront: sa.name || '',

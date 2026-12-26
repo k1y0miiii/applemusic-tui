@@ -118,3 +118,33 @@ func TestAccountBrowserShortcut(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountRestrictionHintsAndRefresh(t *testing.T) {
+	m := model{phase: phaseReady, acctOpen: true, w: 80, h: 20, bindings: keyBindings(map[string]string{"keys.browser": "x"})}
+	m.st.WebSettings = true
+	m.st.ProfileFilter, m.st.QueueFilter = new(false), new(false)
+	m.acct.ExplicitRestricted = new(true)
+	view := m.accountView()
+	for _, want := range []string{"profile off · queue off", "Explicit on web account · restricted", "x browser · Content Restrictions On → Explicit"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in %s", want, view)
+		}
+	}
+	if m.blocked(engine.Track{Kind: "song", Explicit: true}) {
+		t.Fatal("diagnosis prevented a playback attempt")
+	}
+	m.acctLoading = true
+	if strings.Contains(m.accountView(), "· restricted") {
+		t.Fatal("displayed stale status during refresh")
+	}
+	next, _ := m.Update(accountMsg{err: errors.New("timeout")})
+	m = next.(model)
+	if !strings.Contains(m.accountView(), "Explicit on web account · unknown") {
+		t.Fatal("failed refresh kept stale status")
+	}
+	next, _ = m.Update(accountMsg{acct: engine.Account{ExplicitRestricted: new(false)}})
+	m = next.(model)
+	if !strings.Contains(m.accountView(), "no restriction listed") || strings.Contains(m.filterHint(), "→ Explicit") {
+		t.Fatal("unexpected warning after settings change")
+	}
+}
