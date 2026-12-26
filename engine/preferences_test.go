@@ -9,6 +9,7 @@ import (
 )
 
 func TestMusicKitPreferencesOnStartupAndReload(t *testing.T) {
+	t.Setenv("AMTUI_WEB_SETTINGS", "")
 	ctx := testPage(t)
 	e := &Engine{ctx: ctx}
 	const player = `
@@ -26,8 +27,24 @@ func TestMusicKitPreferencesOnStartupAndReload(t *testing.T) {
 		}
 		var autoplay bool
 		eval(t, ctx, "mk.autoplayEnabled", &autoplay)
+		if autoplay {
+			t.Fatal("enabled recommendations on an empty queue")
+		}
+		eval(t, ctx, `mk.nowPlayingItem = {id: "x"}; mk.queue.items = [mk.nowPlayingItem];
+		  mk.queue.position = 0; mk.playbackState = 2`, nil)
+		if _, err := e.Snapshot(); err != nil {
+			t.Fatal(err)
+		}
+		eval(t, ctx, "mk.autoplayEnabled", &autoplay)
+		if autoplay {
+			t.Fatal("snapshot changed preferences")
+		}
+		if _, err := e.State(); err != nil {
+			t.Fatal(err)
+		}
+		eval(t, ctx, "mk.autoplayEnabled", &autoplay)
 		if !autoplay {
-			t.Fatal("infinity autoplay was not enabled")
+			t.Fatal("recommendations missing after successful playback")
 		}
 	}
 	eval(t, ctx, player, nil)
@@ -64,9 +81,30 @@ func TestMusicKitPreferencesOnStartupAndReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	check()
+
+	t.Setenv("AMTUI_WEB_SETTINGS", "1")
+	if err := e.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	eval(t, ctx, `mk.setQueue = () => {
+	  mk.nowPlayingItem = {id:"x"}; mk.queue.items = [mk.nowPlayingItem];
+	  mk.queue.position = 0; mk.playbackState = 2;
+	}`, nil)
+	if err := e.Play("song", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := e.State(); err != nil || !st.WebSettings || !st.RestrictExplicit() || !st.Playing {
+		t.Fatalf("web settings mode after reload: %+v %v", st, err)
+	}
+	var enabled bool
+	eval(t, ctx, "mk.autoplayEnabled", &enabled)
+	if enabled {
+		t.Fatal("web settings mode changed autoplay")
+	}
 }
 
 func TestMusicKitPreferencesAreIndependent(t *testing.T) {
+	t.Setenv("AMTUI_WEB_SETTINGS", "")
 	ctx := testPage(t)
 	e := &Engine{ctx: ctx}
 	for _, tc := range []struct {
@@ -78,15 +116,55 @@ func TestMusicKitPreferencesAreIndependent(t *testing.T) {
 		{"autoplay rejected", "restrictedEnabled:true, set autoplayEnabled(v){throw Error('denied')}", "mk.restrictedEnabled === false", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			eval(t, ctx, "window.mk = {"+tc.properties+"}; window.MusicKit = {getInstance: () => mk}", nil)
+			eval(t, ctx, "window.mk = {playbackState:2, nowPlayingItem:{id:'x'}, queue:{items:[{id:'x'}],position:0},"+tc.properties+"}; window.MusicKit = {getInstance: () => mk}", nil)
 			if err := configurePlayer(ctx); err != nil {
 				t.Fatal(err)
 			}
+			st, err := e.State()
 			var ok bool
 			eval(t, ctx, tc.check, &ok)
-			if st, err := e.State(); err != nil || !ok || st.ProfileFilter == nil || *st.ProfileFilter != tc.restricted {
+			if err != nil || !ok || st.ProfileFilter == nil || *st.ProfileFilter != tc.restricted {
 				t.Fatalf("check=%t state=%+v err=%v", ok, st, err)
 			}
 		})
+	}
+}
+
+func TestRecommendationsWaitForPlaybackAndRespectManualToggle(t *testing.T) {
+	t.Setenv("AMTUI_WEB_SETTINGS", "")
+	ctx := testPage(t)
+	e := &Engine{ctx: ctx}
+	eval(t, ctx, `
+	  const item = {id:"x"}, mk = {
+	    nowPlayingItem:item, queue:{items:[item],position:0},
+	    playbackState:3, autoplayEnabled:false,
+	    setQueue(){return new Promise(()=>{})}
+	  };
+	  window.MusicKit = {getInstance:()=>mk};
+	`, nil)
+	if err := configurePlayer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Play("song", "x"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		js   string
+		want bool
+	}{
+		{"mk.playbackState=3", false},
+		{"mk.playbackState=2; item.isUnavailable=true", false},
+		{"item.isUnavailable=false", true},
+		{"mk.autoplayEnabled=false", false},
+	} {
+		eval(t, ctx, tc.js, nil)
+		if _, err := e.State(); err != nil {
+			t.Fatal(err)
+		}
+		var got bool
+		eval(t, ctx, "mk.autoplayEnabled", &got)
+		if got != tc.want {
+			t.Fatalf("after %s autoplay = %v", tc.js, got)
+		}
 	}
 }

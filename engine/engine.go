@@ -29,6 +29,7 @@ type Track struct {
 	CatalogID                string // corresponding catalog resource for a library item
 	Library                  bool
 	Restricted, Explicit     bool
+	Unavailable              bool // MusicKit could not load this queue item
 	Duration                 time.Duration
 	Art                      string // artwork URL template with {w}/{h} placeholders
 }
@@ -39,6 +40,7 @@ type State struct {
 	Initializing   bool
 	DialogOpen     bool
 	BrowserVisible bool
+	WebSettings    bool // let Apple Music decide availability for each song
 	ProfileFilter  *bool
 	QueueFilter    *bool
 	Pos, Dur       time.Duration
@@ -339,7 +341,12 @@ const mkReady = `typeof MusicKit !== 'undefined' && !!MusicKit.getInstance()`
 const mkAuthorized = mkReady + ` && MusicKit.getInstance().isAuthorized === true`
 const mkSignedOut = mkReady + ` && MusicKit.getInstance().isAuthorized !== true`
 
+func useWebSettings() bool { return os.Getenv("AMTUI_WEB_SETTINGS") == "1" }
+
 func configurePlayer(ctx context.Context) error {
+	if useWebSettings() {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := chromedp.Run(ctx, chromedp.Evaluate(configurePlayerJS, nil)); err != nil {
@@ -470,24 +477,25 @@ func (e *Engine) evalJSONLocked(js string, out any) error {
 }
 
 type jsTrack struct {
-	ID         string `json:"id"`
-	Title      string `json:"title"`
-	Artist     string `json:"artist"`
-	Album      string `json:"album"`
-	Kind       string `json:"kind"`
-	DurMs      int    `json:"durMs"`
-	Art        string `json:"art"`
-	CatalogID  string `json:"catalogID"`
-	Library    bool   `json:"library"`
-	Restricted bool   `json:"restricted"`
-	Explicit   bool   `json:"explicit"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	Album       string `json:"album"`
+	Kind        string `json:"kind"`
+	DurMs       int    `json:"durMs"`
+	Art         string `json:"art"`
+	CatalogID   string `json:"catalogID"`
+	Library     bool   `json:"library"`
+	Restricted  bool   `json:"restricted"`
+	Explicit    bool   `json:"explicit"`
+	Unavailable bool   `json:"unavailable"`
 }
 
 func (t jsTrack) track() Track {
 	return Track{
 		ID: t.ID, Title: t.Title, Artist: t.Artist, Album: t.Album, Kind: t.Kind,
 		Duration:   time.Duration(t.DurMs) * time.Millisecond,
-		Restricted: t.Restricted, Explicit: t.Explicit,
+		Restricted: t.Restricted, Explicit: t.Explicit, Unavailable: t.Unavailable,
 		Art: t.Art, CatalogID: t.CatalogID, Library: t.Library,
 	}
 }
@@ -556,6 +564,7 @@ func (e *Engine) readState(primary bool) (State, error) {
 		Initializing:   raw.Initializing,
 		DialogOpen:     raw.DialogOpen,
 		BrowserVisible: !e.park,
+		WebSettings:    useWebSettings(),
 		ProfileFilter:  raw.ProfileFilter,
 		QueueFilter:    raw.QueueFilter,
 		Pos:            time.Duration(raw.Pos * float64(time.Second)),

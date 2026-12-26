@@ -663,7 +663,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			wasPlaying := m.st.Playing
-			if (m.st.RestrictExplicit() || m.st.BrowserVisible && !newSt.BrowserVisible) && !newSt.RestrictExplicit() {
+			if (m.st.RestrictExplicit() && !newSt.RestrictExplicit()) ||
+				(m.st.BrowserVisible && !newSt.BrowserVisible && (newSt.WebSettings || !newSt.RestrictExplicit())) {
 				m.blockedIDs = nil
 			}
 			m.st = newSt
@@ -697,9 +698,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selIdx = min(m.selIdx, max(0, len(m.st.Queue)-1))
 			if m.st.Err != "" || skip != nil {
 				m.note, m.noteAt = m.st.Err, m.t
-				if skip != nil {
+				switch {
+				case skip != nil && m.st.Queue[m.st.QueuePos].Unavailable:
+					m.note = "⚠ Skipping unavailable track"
+				case skip != nil:
 					m.note = "🚫 Skipping restricted track"
-				} else if m.st.Err == engine.ContentRestricted {
+				case unavailableError(m.st.Err):
+					m.note = "mk-160 · Cannot load audio · check Apple Music"
+					if !m.st.BrowserVisible {
+						m.note += " · " + m.shortcut("B") + " browser"
+					}
+				case m.st.Err == engine.ContentRestricted:
 					if m.st.BrowserVisible {
 						m.note += " · check Parental Controls"
 					} else {

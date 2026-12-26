@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/k1y0miiii/applemusic-tui/engine"
@@ -15,11 +17,14 @@ func (m model) blocked(t engine.Track) bool {
 	if t.Kind != "" && t.Kind != "song" {
 		return false
 	}
-	return t.Restricted || (t.Explicit && m.st.RestrictExplicit()) ||
+	return t.Unavailable || t.Restricted || (t.Explicit && !m.st.WebSettings && m.st.RestrictExplicit()) ||
 		m.blockedIDs[t.ID] || m.blockedIDs[t.CatalogID]
 }
 
 func (m model) markedTitle(t engine.Track) string {
+	if t.Unavailable {
+		return "⚠ " + t.Title
+	}
 	if m.blocked(t) {
 		return "🚫 " + t.Title
 	}
@@ -45,10 +50,11 @@ func (m model) playableIndex(i, step int) int {
 func (m model) playQueueIndex(start, step int) (tea.Model, tea.Cmd) {
 	i := m.playableIndex(start, step)
 	if i < 0 {
-		return m.restrictedNote()
+		m.note, m.noteAt = "No playable tracks in this direction", m.t
+		return m, nil
 	}
 	if i != start {
-		m.note, m.noteAt = "🚫 Skipped restricted tracks", m.t
+		m.note, m.noteAt = "Skipped unplayable tracks", m.t
 	}
 	m.selIdx, m.loading = i, m.st.Queue[i].Title
 	m.loadSnap, m.loadStart, m.loadHideQueue = snap(m.st), m.t, false
@@ -65,6 +71,10 @@ func (m model) stepQueue(step int) (tea.Model, tea.Cmd) {
 		return m, doCmd(m.eng.Prev)
 	}
 	return m, doCmd(m.eng.Next)
+}
+
+func unavailableError(message string) bool {
+	return strings.Contains(message, "mk-160") || strings.Contains(message, "CONTENT_UNAVAILABLE")
 }
 
 // A rejected single-song request may leave the old queue untouched or empty.
@@ -96,11 +106,15 @@ func (m *model) handleRestrictions(wasPlaying bool) tea.Cmd {
 	if rejected {
 		m.rememberBlocked(current.ID, current.CatalogID)
 	}
-	if !m.blocked(current) || (st.Err != "" && !rejected) {
+	// A failed asset load can be transient. Only skip a direct play failure
+	// when MusicKit confirms this particular item is unavailable. Never
+	// remember it as a profile restriction or blame an old queue on setQueue.
+	failedPlay := current.Unavailable && strings.HasPrefix(st.Err, "play: ") && unavailableError(st.Err)
+	if !m.blocked(current) || (st.Err != "" && !rejected && !failedPlay) {
 		m.lastSkip = ""
 		return nil
 	}
-	if !rejected && !wasPlaying && !m.initPending && !st.Initializing {
+	if !rejected && !failedPlay && !wasPlaying && !m.initPending && !st.Initializing {
 		return nil // Never start music from an idle snapshot.
 	}
 	key := snap(st) + "|" + current.ID
@@ -110,8 +124,8 @@ func (m *model) handleRestrictions(wasPlaying bool) tea.Cmd {
 	m.lastSkip = key
 	target := m.playableIndex(i+1, 1)
 	if target < 0 {
-		if !rejected {
-			m.st.Err = "🚫 No playable tracks left"
+		if st.Err == "" {
+			m.st.Err = "No playable tracks left"
 		}
 		return nil
 	}

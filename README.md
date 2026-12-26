@@ -236,6 +236,19 @@ your passcode if prompted. If **a** still shows `profile on` after a
 reload, test the track in that same browser window. MusicKit reports
 the active web filter separately from settings on other devices.
 
+With `mk-160 CONTENT_UNAVAILABLE`, MusicKit could not load audio. This
+error alone does not establish a parental control restriction. A ⚠ in the
+queue marks an item that MusicKit reports as unavailable. Select the song
+again from search to retry it.
+
+Run `AMTUI_WEB_SETTINGS=1 amtui` to leave the content filter and autoplay
+preferences to Apple Music at startup and after **R**. Press **a** to
+verify that `Web settings` is active. Even with `profile on`, amtui relies
+on MusicKit's decision for each song in this mode. This mode does not
+undo previously saved changes. After changing settings, test the track in
+the **Shift+B** window, then select it again in the terminal. If it plays,
+repeat the test after **R**.
+
 ### Mouse
 
 Click a queue row or a cover to play it, click the progress bar to seek, and

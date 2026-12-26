@@ -106,3 +106,61 @@ func TestFilterChangeDoesNotKeepPreviouslyRestrictedExplicitSongs(t *testing.T) 
 		t.Fatal("live profile and older queue should be distinguished")
 	}
 }
+
+func TestUnavailableItemIsQueueLocal(t *testing.T) {
+	m := restrictedQueue()
+	m.st.ProfileFilter = new(false)
+	m.st.QueuePos = 1
+	m.st.Err = "play: [mk-160] CONTENT_UNAVAILABLE; Unable to load assets for MediaItem"
+	if m.handleRestrictions(false) != nil || m.blocked(m.st.Queue[1]) {
+		t.Fatal("asset error alone blocked an explicit song")
+	}
+	m.st.Queue[1].Unavailable = true
+	if m.handleRestrictions(false) == nil || m.handleRestrictions(false) != nil || m.playableIndex(1, 1) != 3 {
+		t.Fatal("expected one skip past unavailable and restricted items")
+	}
+	if !strings.HasPrefix(m.markedTitle(m.st.Queue[1]), "⚠") || len(m.blockedIDs) != 0 {
+		t.Fatal("transient failure treated as a profile restriction")
+	}
+	m.st.Queue[1].Unavailable = false
+	if m.blocked(m.st.Queue[1]) {
+		t.Fatal("track stayed blocked after a fresh load")
+	}
+}
+
+func TestUnavailableErrorDoesNotStartUnrelatedQueue(t *testing.T) {
+	m := restrictedQueue()
+	m.st.Queue[0].Unavailable = true
+	for _, err := range []string{"", "setQueue: mk-160 CONTENT_UNAVAILABLE", "next: mk-160", "play: network timeout"} {
+		m.st.Err = err
+		if m.handleRestrictions(false) != nil {
+			t.Fatalf("unrelated error triggered playback: %q", err)
+		}
+	}
+	m.st.Err = "setQueue: mk-160 CONTENT_UNAVAILABLE"
+	next, _ := m.Update(stateMsg{st: m.st})
+	got := next.(model)
+	if !strings.Contains(got.note, "mk-160") || strings.Contains(got.note, "Parental Controls") || len(got.blockedIDs) != 0 {
+		t.Fatalf("unexpected note: %q", got.note)
+	}
+}
+
+func TestWebSettingsUsesPerSongDecisions(t *testing.T) {
+	m := restrictedQueue()
+	m.st.WebSettings = true
+	m.st.BrowserVisible = true
+	m.st.QueueFilter = new(false)
+	if m.blocked(m.st.Queue[1]) || !m.blocked(m.st.Queue[2]) || !strings.Contains(m.accountLines()[2], "Web settings") {
+		t.Fatal("web mode should defer explicit playback to MusicKit and respect its song restrictions")
+	}
+	m.rememberBlocked("x")
+	if !m.blocked(m.st.Queue[1]) {
+		t.Fatal("ignored a confirmed rejection")
+	}
+	st := m.st
+	st.BrowserVisible = false
+	next, _ := m.Update(stateMsg{st: st})
+	if next.(model).blocked(st.Queue[1]) {
+		t.Fatal("browser settings change must allow a retry")
+	}
+}

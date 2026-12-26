@@ -3,12 +3,29 @@ package engine
 // MusicKit JS snippets evaluated in the music.apple.com page context.
 // Action snippets end with `return true` so Evaluate always has a value.
 
-const stateJS = statePrefix + "window.__amtuiErr = '';" + stateBody
+const stateJS = statePrefix + "window.__amtuiErr = '';" + autoplayJS + stateBody
 const snapshotJS = statePrefix + stateBody
 const statePrefix = `(async () => {
   const mk = MusicKit.getInstance();
   const err = window.__amtuiErr || '';
   `
+
+// Only the primary poll can enable recommendations. A queue replacement
+// may still be pending or fail, leaving MusicKit without a station seed.
+// An unset flag means the user opted to keep the web player preferences.
+const autoplayJS = `
+  if (window.__amtuiAutoplayPending && !err && mk.playbackState === 2) {
+    const queue = mk.queue, item = queue && queue.items && queue.items[queue.position];
+    if (item && item.id && mk.nowPlayingItem && mk.nowPlayingItem.id &&
+        !item.isRestricted && !item.isUnavailable) {
+      window.__amtuiAutoplayPending = false;
+      try {
+        if (!mk.autoplayEnabled) mk.autoplayEnabled = true;
+      } catch (e) {}
+    }
+  }
+`
+
 const dialogJS = `
   const dialogOpen = () => Array.from(document.querySelectorAll(
     'dialog[open], [role="alertdialog"], [aria-modal="true"]'
@@ -23,6 +40,7 @@ const stateBody = dialogJS + `
       id: String((x && x.id) || (a.playParams && a.playParams.id) || ''),
       kind: (x && x.type || '').replace(/^library-/, '').replace(/s$/, '') || 'song',
       restricted: !!x && x.isRestricted === true,
+      unavailable: !!x && x.isUnavailable === true,
       explicit: a.contentRating === 'explicit' || (!!x && x.isExplicitItem === true),
       catalogID: String((a.playParams && (a.playParams.catalogId || a.playParams.globalId)) || ''),
       title: a.name || '',
@@ -217,13 +235,13 @@ const playPauseJS = `(() => {
 
 // Apply the web player's preferences once per startup or reload. Guard
 // against creating a shadow property on SDKs without restrictedEnabled.
-// A rejected preference must not prevent the other one from being set.
+// Wait for playback before enabling recommendations.
 const configurePlayerJS = `(() => {
   const mk = MusicKit.getInstance();
   try {
     if ('restrictedEnabled' in mk) mk.restrictedEnabled = false;
   } catch (e) {}
-  try { mk.autoplayEnabled = true; } catch (e) {}
+  window.__amtuiAutoplayPending = true;
   return true;
 })()`
 
@@ -334,7 +352,21 @@ const jumpJS = `(() => {
       const initialTarget = window.__amtuiJumpTarget;
       if (initialTarget === q.position) {
         if ([0, 3, 4].includes(mk.playbackState) && typeof mk.play === 'function') {
-          trap('play')(mk.play());
+          const item = q.items[initialTarget], generation = window.__amtuiPlayGeneration;
+          const reportPlayError = (e) => {
+            if (mk.queue !== q || q.position !== initialTarget || q.items[initialTarget] !== item ||
+                generation !== window.__amtuiPlayGeneration || mk.playbackState === 2) return;
+            window.__amtuiErr = 'play: ' + ((e && e.message) || e);
+            if (e && (e.code === 'mk-160' || e.reason === 'CONTENT_UNAVAILABLE')) {
+              window.__amtuiErr = 'play: mk-160 CONTENT_UNAVAILABLE';
+            }
+          };
+          try {
+            const pending = mk.play();
+            if (pending && pending.catch) pending.catch(reportPlayError);
+          } catch (e) {
+            reportPlayError(e);
+          }
         }
         return;
       }
@@ -479,7 +511,6 @@ const playItemJS = `(() => {` + playbackWatchdogJS + `
   } catch (e) {
     reportSetQueueError(e);
   }
-  try { mk.autoplayEnabled = true; } catch (e) {}
   watchPlayback(mk, generation);
   return true;
 })()`

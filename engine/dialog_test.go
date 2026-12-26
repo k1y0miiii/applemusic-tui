@@ -175,3 +175,34 @@ func TestBrowserProfilePersistsAfterQuit(t *testing.T) {
 		t.Fatalf("profile setting after restart = %q", got)
 	}
 }
+
+func TestUnavailablePlaybackAndLateRejection(t *testing.T) {
+	ctx := testPage(t)
+	e := &Engine{ctx: ctx}
+	eval(t, ctx, `
+	  const item = {id:"x",attributes:{contentRating:"explicit"}};
+	  const mk = {isAuthorized:true, playbackState:3, queue:{items:[item,{id:"y"}],position:0},
+	    play(){return new Promise((_,reject)=>window.failPlay=reject)}
+	  };
+	  window.MusicKit = {getInstance:()=>mk};
+	`, nil)
+	play := func() {
+		t.Helper()
+		eval(t, ctx, "window.failPlay=null", nil)
+		if err := e.JumpTo(0); err != nil {
+			t.Fatal(err)
+		}
+		waitForJS(t, ctx, "!!window.failPlay", time.Second)
+	}
+	play()
+	eval(t, ctx, `item.isUnavailable=true; failPlay({reason:"CONTENT_UNAVAILABLE"})`, nil)
+	st, err := e.State()
+	if err != nil || st.Err != "play: mk-160 CONTENT_UNAVAILABLE" || len(st.Queue) != 2 || !st.Queue[0].Unavailable || st.Queue[0].Restricted || st.Queue[1].Unavailable {
+		t.Fatalf("unexpected asset failure: %+v %v", st, err)
+	}
+	play()
+	eval(t, ctx, `mk.queue.position=1; failPlay(Error("[mk-160] CONTENT_UNAVAILABLE"))`, nil)
+	if st, err := e.State(); err != nil || st.Err != "" || st.QueuePos != 1 {
+		t.Fatalf("stale playback error affected new song: %+v %v", st, err)
+	}
+}

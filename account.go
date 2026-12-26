@@ -69,7 +69,11 @@ func (m model) accountLines() []string {
 		}
 		return "off"
 	}
-	return []string{who, where, "MusicKit filter · profile " + filter(m.st.ProfileFilter) + " · queue " + filter(m.st.QueueFilter)}
+	label := "MusicKit filter"
+	if m.st.WebSettings {
+		label = "Web settings"
+	}
+	return []string{who, where, label + " · profile " + filter(m.st.ProfileFilter) + " · queue " + filter(m.st.QueueFilter)}
 }
 
 func (m model) filterHint() string {
