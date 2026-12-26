@@ -341,7 +341,7 @@ const mkReady = `typeof MusicKit !== 'undefined' && !!MusicKit.getInstance()`
 const mkAuthorized = mkReady + ` && MusicKit.getInstance().isAuthorized === true`
 const mkSignedOut = mkReady + ` && MusicKit.getInstance().isAuthorized !== true`
 
-func useWebSettings() bool { return os.Getenv("AMTUI_WEB_SETTINGS") == "1" }
+func useWebSettings() bool { return os.Getenv("AMTUI_WEB_SETTINGS") != "0" }
 
 func configurePlayer(ctx context.Context) error {
 	if useWebSettings() {

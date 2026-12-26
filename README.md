@@ -214,12 +214,12 @@ excludes them from the remaining time. MusicKit may remove restricted songs
 before the queue reaches amtui. You can still see their markers in search
 and album or playlist details. An Explicit label alone does not block a song.
 
-On startup after sign-in and on **R** reload, amtui asks MusicKit to turn
-off the explicit content filter (`restrictedEnabled = false`). MusicKit may
-save this preference in the browser profile. Apple can still restrict
-individual tracks. Press **a** to check the actual web profile and queue
-filters. Press **Esc** to close the panel. If only the queue filter
-is on, select the album or playlist again to rebuild the queue.
+By default, amtui keeps Apple Music’s content filter and autoplay settings
+at startup and after **R**. This is equivalent to `AMTUI_WEB_SETTINGS=1`.
+Press **a** to see `Web settings` and the profile and queue filters.
+Even with `profile on`, amtui relies on MusicKit’s decision for each song.
+Press **Esc** to close the panel. If only the queue filter is on, select
+the album or playlist again to rebuild the queue.
 
 If playback stays at 0:00, press **B** in the main view. The player uses
 a separate browser profile, so Apple Music may need your input even when
@@ -241,13 +241,11 @@ error alone does not establish a parental control restriction. A ⚠ in the
 queue marks an item that MusicKit reports as unavailable. Select the song
 again from search to retry it.
 
-Run `AMTUI_WEB_SETTINGS=1 amtui` to leave the content filter and autoplay
-preferences to Apple Music at startup and after **R**. Press **a** to
-verify that `Web settings` is active. Even with `profile on`, amtui relies
-on MusicKit's decision for each song in this mode. This mode does not
-undo previously saved changes. After changing settings, test the track in
-the **Shift+B** window, then select it again in the terminal. If it plays,
-repeat the test after **R**.
+To restore the previous behavior, run `AMTUI_WEB_SETTINGS=0 amtui`.
+At startup and after **R**, amtui asks MusicKit to turn off the explicit
+filter. It also enables autoplay once playback starts. MusicKit may save
+these changes in the browser profile. Returning to the default mode leaves
+saved settings in place.
 
 ### Mouse
 

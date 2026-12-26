@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/base64"
+	"os"
 	"testing"
 
 	"github.com/chromedp/cdproto/fetch"
@@ -9,7 +10,7 @@ import (
 )
 
 func TestMusicKitPreferencesOnStartupAndReload(t *testing.T) {
-	t.Setenv("AMTUI_WEB_SETTINGS", "")
+	t.Setenv("AMTUI_WEB_SETTINGS", "0")
 	ctx := testPage(t)
 	e := &Engine{ctx: ctx}
 	const player = `
@@ -22,7 +23,7 @@ func TestMusicKitPreferencesOnStartupAndReload(t *testing.T) {
 	check := func() {
 		t.Helper()
 		st, err := e.State()
-		if err != nil || st.ProfileFilter == nil || *st.ProfileFilter || st.QueueFilter == nil || !*st.QueueFilter {
+		if err != nil || st.WebSettings || st.ProfileFilter == nil || *st.ProfileFilter || st.QueueFilter == nil || !*st.QueueFilter {
 			t.Fatalf("expected profile off and original queue on: %+v, %v", st, err)
 		}
 		var autoplay bool
@@ -82,7 +83,10 @@ func TestMusicKitPreferencesOnStartupAndReload(t *testing.T) {
 	}
 	check()
 
-	t.Setenv("AMTUI_WEB_SETTINGS", "1")
+	// t.Setenv above restores the original environment when the test ends.
+	if err := os.Unsetenv("AMTUI_WEB_SETTINGS"); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.Reload(); err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +107,42 @@ func TestMusicKitPreferencesOnStartupAndReload(t *testing.T) {
 	}
 }
 
+func TestDefaultStartupKeepsWebPreferences(t *testing.T) {
+	ctx := testPage(t)
+	e := &Engine{ctx: ctx}
+	eval(t, ctx, `
+	  const item = {id:"x"}, mk = {
+	    isAuthorized:true, playbackState:2, nowPlayingItem:item, queue:{items:[item],position:0},
+	    restrictedEnabled:true, autoplayEnabled:false
+	  };
+	  window.MusicKit = {getInstance:()=>mk};
+	`, nil)
+	for _, value := range []string{"unset", "", "1"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("AMTUI_WEB_SETTINGS", value)
+			if value == "unset" {
+				if err := os.Unsetenv("AMTUI_WEB_SETTINGS"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := configurePlayer(ctx); err != nil {
+				t.Fatal(err)
+			}
+			st, err := e.State()
+			if err != nil || !st.WebSettings || !st.RestrictExplicit() {
+				t.Fatalf("expected web filter to remain on: %+v %v", st, err)
+			}
+			var enabled bool
+			eval(t, ctx, "mk.autoplayEnabled", &enabled)
+			if enabled {
+				t.Fatal("startup changed autoplay")
+			}
+		})
+	}
+}
+
 func TestMusicKitPreferencesAreIndependent(t *testing.T) {
-	t.Setenv("AMTUI_WEB_SETTINGS", "")
+	t.Setenv("AMTUI_WEB_SETTINGS", "0")
 	ctx := testPage(t)
 	e := &Engine{ctx: ctx}
 	for _, tc := range []struct {
@@ -131,7 +169,7 @@ func TestMusicKitPreferencesAreIndependent(t *testing.T) {
 }
 
 func TestRecommendationsWaitForPlaybackAndRespectManualToggle(t *testing.T) {
-	t.Setenv("AMTUI_WEB_SETTINGS", "")
+	t.Setenv("AMTUI_WEB_SETTINGS", "0")
 	ctx := testPage(t)
 	e := &Engine{ctx: ctx}
 	eval(t, ctx, `
