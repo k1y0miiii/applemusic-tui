@@ -108,3 +108,13 @@ func TestLibraryErrorKeepsWhateverArrived(t *testing.T) {
 		t.Fatalf("note = %q, want Apple's reason", got.note)
 	}
 }
+
+func TestAccountBrowserShortcut(t *testing.T) {
+	for _, key := range []string{"B", "x"} {
+		m := model{phase: phaseReady, acctOpen: true, eng: &engine.Engine{}, bindings: keyBindings(map[string]string{"keys.browser": key})}
+		next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+		if got := next.(model); got.acctOpen || got.acctBusy || cmd == nil {
+			t.Fatalf("%s didn't route to browser", key)
+		}
+	}
+}

@@ -12,18 +12,36 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/chromedp/chromedp"
 )
 
-var hyprctlRun = func(ctx context.Context, args ...string) error {
-	return exec.CommandContext(ctx, "hyprctl", args...).Run()
+// hyprctl can write the actual error to stdout and return status 7.
+// Keep one line of diagnostics for the terminal, never the clients list.
+func runHyprctl(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, "hyprctl", args...).Output()
+	if err == nil {
+		return out, nil
+	}
+	detail := strings.TrimSpace(string(out))
+	if exit, ok := err.(*exec.ExitError); ok && detail == "" {
+		detail = strings.TrimSpace(string(exit.Stderr))
+	}
+	if detail != "" && !strings.HasPrefix(detail, "[") && !strings.HasPrefix(detail, "{") {
+		line, _, _ := strings.Cut(detail, "\n")
+		return nil, fmt.Errorf("hyprctl %s: %.180s (%w)", args[0], line, err)
+	}
+	return nil, fmt.Errorf("hyprctl %s: %w", args[0], err)
 }
 
-var hyprctlOutput = func(ctx context.Context, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, "hyprctl", args...).Output()
+var hyprctlRun = func(ctx context.Context, args ...string) error {
+	_, err := runHyprctl(ctx, args...)
+	return err
 }
+
+var hyprctlOutput = runHyprctl
 
 var hyprctlAvailable = func() bool {
 	_, err := exec.LookPath("hyprctl")
@@ -70,22 +88,24 @@ func (h hyprlandWindowController) hide(ctx context.Context) error {
 	}
 }
 
-// parked reports whether every window owned by h.pid currently sits on the
-// special:amtui workspace. known is false when the client list can't be
-// read or decoded, meaning placement can't be verified at all.
-func (h hyprlandWindowController) parked(ctx context.Context) (ok bool, known bool) {
+type hyprlandWorkspace struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// Check the actual destination. Some versions accept an unsupported command
+// with exit code zero, so a successful process alone is not enough.
+func (h hyprlandWindowController) onWorkspace(ctx context.Context, target hyprlandWorkspace) (bool, error) {
 	out, err := hyprctlOutput(ctx, "clients", "-j")
 	if err != nil {
-		return false, false
+		return false, err
 	}
 	var clients []struct {
-		Pid       int `json:"pid"`
-		Workspace struct {
-			Name string `json:"name"`
-		} `json:"workspace"`
+		Pid       int               `json:"pid"`
+		Workspace hyprlandWorkspace `json:"workspace"`
 	}
 	if err := json.Unmarshal(out, &clients); err != nil {
-		return false, false
+		return false, fmt.Errorf("hyprctl clients: %w", err)
 	}
 	found := false
 	for _, c := range clients {
@@ -93,11 +113,20 @@ func (h hyprlandWindowController) parked(ctx context.Context) (ok bool, known bo
 			continue
 		}
 		found = true
-		if c.Workspace.Name != "special:amtui" {
-			return false, true
+		if target.ID > 0 {
+			if c.Workspace.ID != target.ID {
+				return false, nil
+			}
+		} else if c.Workspace.Name != target.Name {
+			return false, nil
 		}
 	}
-	return found, true
+	return found, nil
+}
+
+func (h hyprlandWindowController) parked(ctx context.Context) (ok bool, known bool) {
+	ok, err := h.onWorkspace(ctx, hyprlandWorkspace{Name: "special:amtui"})
+	return ok, err == nil
 }
 
 // hyprlandHideScript moves the window owning pid to the hidden special
@@ -109,18 +138,24 @@ if not w then return end
 hl.dispatch(hl.dsp.window.move({ window = w, workspace = "special:amtui", follow = false }))`, pid)
 }
 
+// The Lua config manager parses legacy "dispatch movetoworkspace" as
+// Lua and rejects it. Resolve both objects in Hyprland, without interpolating
+// a user-controlled workspace name into the script.
+func hyprlandShowScript(pid int) string {
+	return fmt.Sprintf(`local w = hl.get_window("pid:%d")
+local ws = hl.get_active_workspace()
+if not w or not ws then return end
+hl.dispatch(hl.dsp.window.move({ window = w, workspace = ws, follow = true }))`, pid)
+}
+
 func (h hyprlandWindowController) show(ctx context.Context) error {
-	// Target only the player browser, even if another window has focus.
 	out, err := hyprctlOutput(ctx, "activeworkspace", "-j")
 	if err != nil {
 		return err
 	}
-	var workspace struct {
-		ID   int    `json:"id"`
-		Name string `json:"name"`
-	}
+	var workspace hyprlandWorkspace
 	if err := json.Unmarshal(out, &workspace); err != nil {
-		return err
+		return fmt.Errorf("hyprctl activeworkspace: %w", err)
 	}
 	target := fmt.Sprint(workspace.ID)
 	if workspace.ID <= 0 {
@@ -129,7 +164,28 @@ func (h hyprlandWindowController) show(ctx context.Context) error {
 		}
 		target = "name:" + workspace.Name
 	}
-	return hyprctlRun(ctx, "dispatch", "movetoworkspace", fmt.Sprintf("%s,pid:%d", target, h.pid))
+	luaErr := hyprctlRun(ctx, "eval", hyprlandShowScript(h.pid))
+	if moved, verifyErr := h.onWorkspace(ctx, workspace); moved {
+		return nil
+	} else if verifyErr != nil && luaErr == nil {
+		return verifyErr
+	}
+	// Older Hyprland versions only support the original dispatch syntax.
+	legacyErr := hyprctlRun(ctx, "dispatch", "movetoworkspace", fmt.Sprintf("%s,pid:%d", target, h.pid))
+	moved, verifyErr := h.onWorkspace(ctx, workspace)
+	if moved {
+		return nil
+	}
+	if luaErr != nil && legacyErr != nil {
+		return fmt.Errorf("%w / %v", luaErr, legacyErr)
+	}
+	if legacyErr != nil {
+		return legacyErr
+	}
+	if verifyErr != nil {
+		return verifyErr
+	}
+	return fmt.Errorf("browser window did not move to workspace %s", target)
 }
 
 func (h hyprlandWindowController) parkOffscreen(ctx context.Context) error {

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -213,14 +216,100 @@ func TestNewWindowControllerFallsBackWithoutHyprctl(t *testing.T) {
 }
 
 func TestHyprlandShowTargetsOnlyPlayer(t *testing.T) {
+	for _, tc := range []struct {
+		name, destination, client, legacy string
+	}{
+		{"Lua", `{"id":7,"name":"7"}`, `{"id":7,"name":"7"}`, ""},
+		{"legacy", `{"id":7,"name":"7"}`, `{"id":7,"name":"7"}`, "7"},
+		{"legacy named", `{"id":-5,"name":"music"}`, `{"id":-5,"name":"music"}`, "name:music"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := captureHyprctl(t)
+			stubHyprctlOutput(t, func(ctx context.Context, args ...string) ([]byte, error) {
+				switch args[0] {
+				case "activeworkspace":
+					return []byte(tc.destination), nil
+				case "clients":
+					ws := tc.client
+					if tc.legacy != "" && len(*calls) == 1 {
+						ws = `{"name":"special:amtui"}`
+					}
+					return []byte(`[{"pid":10,"workspace":{"name":"other"}},{"pid":42,"workspace":` + ws + `}]`), nil
+				}
+				t.Fatalf("unexpected query %q", args)
+				return nil, nil
+			})
+			if err := (hyprlandWindowController{pid: 42}).show(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			want := "eval " + hyprlandShowScript(42)
+			if tc.legacy != "" {
+				want += "\ndispatch movetoworkspace " + tc.legacy + ",pid:42"
+			}
+			if strings.Join(*calls, "\n") != want {
+				t.Fatalf("unexpected move %q", *calls)
+			}
+		})
+	}
+}
+
+func TestHyprlandShowDoesNotFlipStateOnSilentFailure(t *testing.T) {
 	calls := captureHyprctl(t)
 	stubHyprctlOutput(t, func(ctx context.Context, args ...string) ([]byte, error) {
-		return []byte(`{"id":7,"name":"7"}`), nil
+		if args[0] == "activeworkspace" {
+			return []byte(`{"id":3}`), nil
+		}
+		return clientsJSON(t, parkedClient(42), unparkedClient(11)), nil
 	})
-	if err := (hyprlandWindowController{pid: 42}).show(context.Background()); err != nil {
+	e := &Engine{ctx: context.Background(), park: true, windows: hyprlandWindowController{pid: 42}}
+	if err := e.ToggleBrowser(); err == nil || !e.park || len(*calls) != 2 {
+		t.Fatalf("err=%v parked=%v calls=%q", err, e.park, *calls)
+	}
+}
+
+func TestHyprlandShowHandlesExitStatusSeven(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux hyprctl test double")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hyprctl")
+	script := `#!/bin/sh
+case "$1" in
+  activeworkspace) echo '{"id":7,"name":"7"}' ;;
+  clients)
+    if [ -f "$TEST_DIR/moved" ]; then
+      echo '[{"pid":42,"workspace":{"id":7,"name":"7"}}]'
+    else
+      echo '[{"pid":42,"workspace":{"name":"special:amtui"}}]'
+    fi ;;
+  eval)
+    if [ "$TEST_FAIL" = yes ]; then
+      echo 'error: cannot move window' >&2
+      exit 7
+    fi
+    case "$2" in
+      *'hl.get_window("pid:42")'*'hl.get_active_workspace()'*'hl.dsp.window.move('*'follow = true'*) : > "$TEST_DIR/moved" ;;
+      *) exit 7 ;;
+    esac ;;
+  dispatch)
+    echo 'error: invalid Lua dispatch'
+    exit 7 ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if len(*calls) != 1 || (*calls)[0] != "dispatch movetoworkspace 7,pid:42" {
-		t.Fatalf("unexpected move %q", *calls)
+	t.Setenv("PATH", dir)
+	t.Setenv("TEST_DIR", dir)
+	t.Setenv("TEST_FAIL", "yes")
+	e := &Engine{ctx: context.Background(), park: true, windows: hyprlandWindowController{pid: 42}}
+	err := e.ToggleBrowser()
+	if err == nil || !strings.Contains(err.Error(), "cannot move window") || !strings.Contains(err.Error(), "invalid Lua dispatch") || !e.park {
+		t.Fatalf("expected both hyprctl diagnostics and a parked window, got %v park=%v", err, e.park)
+	}
+	t.Setenv("TEST_FAIL", "no")
+	if err := e.ToggleBrowser(); err != nil || e.park {
+		t.Fatalf("show failed: %v park=%v", err, e.park)
 	}
 }

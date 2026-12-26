@@ -22,15 +22,17 @@ func signOutCmd(eng *engine.Engine) tea.Cmd {
 	}
 }
 
-// updateAccount runs while the account overlay is open. Unlike help, this
-// overlay has an action in it, so a stray key must not fire it — only enter
-// signs out, and everything else closes.
+// Enter signs out. The browser shortcut opens the web profile directly
+// from this panel. Other keys dismiss it without running player actions.
 func (m model) updateAccount(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "enter" && m.eng != nil && !m.acctBusy {
 		m.acctBusy = true
 		return m, signOutCmd(m.eng)
 	}
 	m.acctOpen = false
+	if !m.acctBusy && m.eng != nil && m.boundKey(msg.String()) == "B" {
+		return m.updateKeys(msg)
+	}
 	return m, nil
 }
 
@@ -74,7 +76,10 @@ func (m model) filterHint() string {
 	if m.st.ProfileFilter != nil && !*m.st.ProfileFilter && m.st.QueueFilter != nil && *m.st.QueueFilter {
 		return "Select the album or playlist again to refresh the queue"
 	}
-	return m.shortcut("B") + " in player · check web settings under Parental Controls"
+	if m.st.BrowserVisible {
+		return m.shortcut("B") + " hide browser · check Parental Controls"
+	}
+	return m.shortcut("B") + " show browser · check Parental Controls"
 }
 
 func (m model) accountView() string {
@@ -87,7 +92,7 @@ func (m model) accountView() string {
 	if m.acctBusy {
 		action = " ↵  signing out…"
 	}
-	hint := " enter signs out · any other key closes "
+	hint := " enter signs out · esc closes "
 
 	// The box fits its own content; a fixed width would start truncating the
 	// first time someone has a long profile name.
