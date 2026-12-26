@@ -11,7 +11,7 @@ var actions = []struct{ name, key string }{
 	{"search", "/"}, {"mini", "M"}, {"lyrics", "L"}, {"offset_down", "["}, {"offset_up", "]"},
 	{"remove", "d"}, {"move_down", "J"}, {"move_up", "K"}, {"restore", "U"}, {"stats", "H"},
 	{"sleep", "S"}, {"theme", "t"}, {"visualizer", "v"}, {"equalizer", "Q"}, {"reload", "R"},
-	{"account", "a"}, {"help", "?"}, {"quit", "q"},
+	{"browser", "B"}, {"account", "a"}, {"help", "?"}, {"quit", "q"},
 }
 
 // A custom shortcut swaps with the displaced action so every command remains
@@ -60,7 +60,7 @@ func (m model) shortcut(k string) string {
 }
 func (m model) moreKeys() string {
 	rows := []string{"MORE KEYS  ·  Tab back", ""}
-	for _, e := range [][2]string{{"M", "compact player"}, {"L", "fullscreen lyrics"}, {"[", "lyrics −250 ms"}, {"]", "lyrics +250 ms"}, {"d", "remove selected track"}, {"J", "move selection down"}, {"K", "move selection up"}, {"U", "resume saved queue"}, {"S", "sleep 15 / 30 / 60 min / off"}, {"H", "listening history"}} {
+	for _, e := range [][2]string{{"M", "compact player"}, {"L", "fullscreen lyrics"}, {"[", "lyrics −250 ms"}, {"]", "lyrics +250 ms"}, {"d", "remove selected track"}, {"J", "move selection down"}, {"K", "move selection up"}, {"U", "resume saved queue"}, {"S", "sleep 15 / 30 / 60 min / off"}, {"H", "listening history"}, {"B", "show/hide browser"}} {
 		rows = append(rows, " "+pad(m.shortcut(e[0]), 4)+e[1])
 	}
 	rows = append(rows, "", "SEARCH  ·  Enter opens a collection", " f favorite   l add to library   p play", " click a timed lyric to seek")

@@ -22,6 +22,8 @@ const catalogHelpersJS = `
     const play = a.playParams || {};
     return {
       id: String(x.id), kind,
+      restricted: x.isRestricted === true,
+      explicit: a.contentRating === 'explicit',
       title: a.name || '', artist: a.artistName || a.curatorName || '',
       album: a.albumName || '', durMs: a.durationInMillis || 0,
       art: (a.artwork && a.artwork.url) || '',

@@ -9,12 +9,22 @@ const statePrefix = `(async () => {
   const mk = MusicKit.getInstance();
   const err = window.__amtuiErr || '';
   `
-const stateBody = `
+const dialogJS = `
+  const dialogOpen = () => Array.from(document.querySelectorAll(
+    'dialog[open], [role="alertdialog"], [aria-modal="true"]'
+  )).some(el => el.getClientRects().length && el.getAttribute('aria-hidden') !== 'true' &&
+    getComputedStyle(el).visibility === 'visible');
+`
+
+const stateBody = dialogJS + `
   const fmt = (x) => {
     const a = (x && x.attributes) || {};
     return {
       id: String((x && x.id) || (a.playParams && a.playParams.id) || ''),
       kind: (x && x.type || '').replace(/^library-/, '').replace(/s$/, '') || 'song',
+      restricted: !!x && x.isRestricted === true,
+      explicit: a.contentRating === 'explicit' || (!!x && x.isExplicitItem === true),
+      catalogID: String((a.playParams && (a.playParams.catalogId || a.playParams.globalId)) || ''),
       title: a.name || '',
       artist: a.artistName || '',
       album: a.albumName || '',
@@ -24,6 +34,9 @@ const stateBody = `
     };
   };
   const q = mk.queue;
+  const store = mk._playbackController && mk._playbackController.storekit;
+  const filter = store && typeof store.restrictedEnabled === 'boolean'
+    ? store.restrictedEnabled : mk.isRestricted;
   const mip = (mk.services && mk.services.mediaItemPlayback) || mk._mediaItemPlayback;
   const cp = mip && mip._currentPlayer;
   const audio = document.querySelector('audio');
@@ -68,6 +81,9 @@ const stateBody = `
   );
   return JSON.stringify({
     err,
+    dialogOpen: dialogOpen(),
+    profileFilter: typeof filter === 'boolean' ? filter : null,
+    queueFilter: q && typeof q.isRestricted === 'boolean' ? q.isRestricted : null,
     // A session can die mid-run; the UI watches this to re-run the login flow.
     authed: mk.isAuthorized === true,
     playing: mk.playbackState === 2,
@@ -305,6 +321,12 @@ const jumpJS = `(() => {
       await waitForColdStart(mk);
       if (mk.queue !== q) return;
       const initialTarget = window.__amtuiJumpTarget;
+      if (initialTarget === q.position) {
+        if ([0, 3, 4].includes(mk.playbackState) && typeof mk.play === 'function') {
+          trap('play')(mk.play());
+        }
+        return;
+      }
       if (typeof mk.changeToMediaAtIndex === 'function') {
         let target = initialTarget;
         while (target !== mk.queue.position) {
@@ -435,6 +457,7 @@ const playItemJS = `(() => {` + playbackWatchdogJS + `
   const reportSetQueueError = (e) => {
     if (window.__amtuiPlayGeneration === generation) {
       window.__amtuiErr = 'setQueue: ' + ((e && e.message) || e);
+      if (e && (e.code === 'mk-007' || e.reason === 'CONTENT_RESTRICTED')) window.__amtuiErr = 'mk-007 CONTENT_RESTRICTED';
     }
   };
   try {

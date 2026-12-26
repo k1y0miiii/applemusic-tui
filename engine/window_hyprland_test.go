@@ -211,3 +211,16 @@ func TestNewWindowControllerFallsBackWithoutHyprctl(t *testing.T) {
 		t.Fatalf("controller without hyprctl = %T, want the platform default", got)
 	}
 }
+
+func TestHyprlandShowTargetsOnlyPlayer(t *testing.T) {
+	calls := captureHyprctl(t)
+	stubHyprctlOutput(t, func(ctx context.Context, args ...string) ([]byte, error) {
+		return []byte(`{"id":7,"name":"7"}`), nil
+	})
+	if err := (hyprlandWindowController{pid: 42}).show(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || (*calls)[0] != "dispatch movetoworkspace 7,pid:42" {
+		t.Fatalf("unexpected move %q", *calls)
+	}
+}

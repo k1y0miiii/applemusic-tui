@@ -198,6 +198,7 @@ required.
 | `?` | Show every key |
 | `v` | Cycle visualizer: bars → torus → sphere |
 | `t` | Cycle color theme |
+| `B` | Show or hide the player’s Chrome window to check for Apple Music prompts |
 | `R` | Reload the web player if it wedges |
 | `/` | Open search |
 | `q` / `Ctrl+C` | Quit |
@@ -207,6 +208,30 @@ required.
 | `S` | Sleep timer for 15, 30, 60 minutes or off |
 | `H` / `U` | Local statistics / restore and play saved queue |
 | `?`, then `Tab` | Second help page |
+
+A 🚫 marks songs restricted in the web player. The queue skips them and
+excludes them from the remaining time. MusicKit may remove restricted songs
+before the queue reaches amtui. You can still see their markers in search
+and album or playlist details. An Explicit label alone does not block a song.
+
+Press **a** to check the MusicKit filter for the web profile and the
+current queue. Press **Esc** to close the panel. If only the queue filter
+is on, select the album or playlist again to rebuild the queue.
+
+If playback stays at 0:00, press **B** in the main view. The player uses
+a separate browser profile, so Apple Music may need your input even when
+the track plays in your usual browser. For `mk-007 CONTENT_RESTRICTED`,
+check your account and content restrictions in that window. Try playing
+the same song there and check for a prompt. Then return to the
+terminal and press **B** to hide the window. Press **Space** to resume a
+paused track. **R** reloads the player and clears remembered restrictions
+after a settings change. Reloading replaces the queue.
+
+To turn off parental controls, open **B**, go to account settings →
+Parental Controls → Content Restrictions and select Off. Confirm with
+your passcode if prompted. If **a** still shows `profile on` after a
+reload, test the track in that same browser window. MusicKit reports
+the active web filter separately from settings on other devices.
 
 ### Mouse
 

@@ -21,7 +21,7 @@ import (
 
 const (
 	audioInitializingText     = "initializing Apple Music audio…"
-	audioInitializingWarning  = "Apple Music is still initializing · R reload"
+	audioInitializingWarning  = "Playback stalled · B browser · R reload"
 	visualizerUnavailableNote = "visualizer unavailable · simulated"
 	visualizerFrameFreshness  = 400 * time.Millisecond
 )
@@ -129,16 +129,19 @@ type model struct {
 	scrPos      time.Duration
 	scrIndex    int
 
-	w, h   int
-	t      float64 // seconds since start, drives animation
-	phase  phase
-	status string
-	note   string
-	noteAt float64 // m.t when the note was set; expires after 6s
-	eng    *engine.Engine
-	st     engine.State
-	focus  int // 0 queue, 1 recent, 2 player
-	selIdx int
+	w, h          int
+	t             float64 // seconds since start, drives animation
+	phase         phase
+	status        string
+	note          string
+	noteAt        float64 // m.t when the note was set; expires after 6s
+	eng           *engine.Engine
+	st            engine.State
+	focus         int // 0 queue, 1 recent, 2 player
+	selIdx        int
+	blockedIDs    map[string]bool
+	requestedSong string
+	lastSkip      string
 
 	// recently played, shown as a cover grid under the queue
 	recent    []engine.Track
@@ -268,6 +271,7 @@ func (m model) audioInitializing() bool {
 }
 
 func (m *model) beginAudioInitialization() {
+	m.requestedSong = ""
 	m.initPending = true
 	m.initSeen = false
 	m.initReadyPolls = 0
@@ -277,6 +281,7 @@ func (m *model) beginAudioInitialization() {
 }
 
 func (m *model) resetAudioInitialization() {
+	m.requestedSong = ""
 	m.initPending = false
 	m.initSeen = false
 	m.initReadyPolls = 0
@@ -286,6 +291,7 @@ func (m *model) resetAudioInitialization() {
 }
 
 func (m *model) failAudioInitialization() {
+	m.requestedSong = ""
 	m.initPending = false
 	m.initSeen = false
 	m.initReadyPolls = 0
@@ -294,7 +300,24 @@ func (m *model) failAudioInitialization() {
 	m.initTimerActive = false
 }
 
+func (m model) startupWarning() string {
+	if len(m.bindings) == 0 {
+		return audioInitializingWarning
+	}
+	return "Playback stalled · " + m.shortcut("B") + " browser · " + m.shortcut("R") + " reload"
+}
+
+func (m model) dialogHint() string {
+	if m.st.BrowserVisible {
+		return "Check Apple Music · " + m.shortcut("B") + " hide browser"
+	}
+	return m.shortcut("B") + " show Apple Music dialog"
+}
+
 func (m model) audioInitializingLine() string {
+	if m.st.DialogOpen {
+		return m.dialogHint()
+	}
 	sp := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 	return lipgloss.NewStyle().Foreground(accentHi).Render(" "+string(sp[int(m.t*12)%len(sp)])+" ") +
 		lipgloss.NewStyle().Foreground(fgDim).Render(audioInitializingText)
@@ -313,6 +336,7 @@ func (m model) reconnect(status string) (tea.Model, tea.Cmd) {
 	m.mpris, m.eng = nil, nil
 	m.badPolls = 0
 	m.st = engine.State{}
+	m.clearRestrictions()
 	m.phase, m.status = phaseBoot, status
 	return m, reconnectCmd(m.lifetime, eng, m.statusCh)
 }
@@ -495,11 +519,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loading = "" // give up quietly
 		}
 		if m.audioInitializing() && m.initTimerActive &&
-			m.t-m.initStart > 30 && m.note != audioInitializingWarning {
-			m.note, m.noteAt = audioInitializingWarning, m.t
+			m.t-m.initStart > 30 {
+			// A resolved queue can stay paused indefinitely. Release the local
+			// lock once the SDK is idle, preserving the cold-start guard.
+			if !m.st.Initializing {
+				m.resetAudioInitialization()
+				m.loading = ""
+			}
+			if warning := m.startupWarning(); m.note != warning {
+				m.note, m.noteAt = warning, m.t
+			}
 		}
 		if m.note != "" && m.t-m.noteAt > 6 &&
-			!(m.audioInitializing() && m.note == audioInitializingWarning) {
+			!(m.audioInitializing() && m.note == m.startupWarning()) {
 			m.note = ""
 		}
 		if m.vizService != nil {
@@ -621,6 +653,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		if msg.err == nil {
 			wasInitializing := m.st.Initializing
+			dialogClosed := m.st.DialogOpen && !msg.st.DialogOpen
 			newSt := msg.st
 			// keep the optimistic clock for small drift: the polled position
 			// lags by up to the poll interval and would flick lyrics back
@@ -629,7 +662,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					newSt.Pos = m.st.Pos
 				}
 			}
+			wasPlaying := m.st.Playing
+			if (m.st.RestrictExplicit() || m.st.BrowserVisible && !newSt.BrowserVisible) && !newSt.RestrictExplicit() {
+				m.blockedIDs = nil
+			}
 			m.st = newSt
+			skip := m.handleRestrictions(wasPlaying)
 			m.mpris.Update(mprisState(m.st))
 			nowInitializing := m.st.Initializing
 			if m.initPending && nowInitializing {
@@ -641,7 +679,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.initTimerActive = true
 			}
 			if m.initPending && !nowInitializing {
-				complete := false
+				complete := dialogClosed
 				if m.st.Playing {
 					complete = m.initSeen || snap(m.st) != m.loadSnap
 					if !complete {
@@ -657,8 +695,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.selIdx = min(m.selIdx, max(0, len(m.st.Queue)-1))
-			if m.st.Err != "" {
-				m.note, m.noteAt = m.st.Err, m.t // MusicKit rejection from an action
+			if m.st.Err != "" || skip != nil {
+				m.note, m.noteAt = m.st.Err, m.t
+				if skip != nil {
+					m.note = "🚫 Skipping restricted track"
+				} else if m.st.Err == engine.ContentRestricted {
+					if m.st.BrowserVisible {
+						m.note += " · check Parental Controls"
+					} else {
+						m.note += " · " + m.shortcut("B") + " show browser · " + m.shortcut("a") + " filter"
+					}
+				}
 				m.failAudioInitialization()
 				m.loading = ""
 			} else if wasInitializing && !nowInitializing {
@@ -676,6 +723,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.lyFor, m.lyBusy, m.ly = id, true, lyrics.Lyrics{}
 				cmd = fetchLyricsCmd(id, m.st.Now.Artist, m.st.Now.Title, m.st.Now.Duration)
 			}
+			cmd = tea.Batch(cmd, skip)
 			if id := m.st.Now.ID; id != "" && id != m.artFor {
 				m.wv.reset()
 				m.artFor, m.art = id, nil

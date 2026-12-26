@@ -29,7 +29,7 @@ func darwinParkedBounds() *cdpbrowser.Bounds {
 	}
 }
 
-type darwinWindowController struct{}
+type darwinWindowController struct{ cdpWindowController }
 
 func (darwinWindowController) parkOffscreen(ctx context.Context) error {
 	return setWindowBounds(ctx, darwinParkedBounds())

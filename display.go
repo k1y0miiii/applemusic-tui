@@ -195,7 +195,7 @@ func displayCenter(s string, w int) string {
 }
 
 func (m model) displayTitle() string {
-	if m.audioInitializing() {
+	if m.st.DialogOpen || m.audioInitializing() {
 		return m.audioInitializingLine()
 	}
 

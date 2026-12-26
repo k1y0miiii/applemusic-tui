@@ -8,13 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cdpbrowser "github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/dom"
 	cdpnetwork "github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
@@ -24,23 +28,28 @@ type Track struct {
 	Kind                     string // song | album | playlist | artist
 	CatalogID                string // corresponding catalog resource for a library item
 	Library                  bool
+	Restricted, Explicit     bool
 	Duration                 time.Duration
 	Art                      string // artwork URL template with {w}/{h} placeholders
 }
 
 type State struct {
-	Authed       bool // false once the Apple Music session is gone
-	Playing      bool
-	Initializing bool
-	Pos, Dur     time.Duration
-	Volume       int // 0..100
-	Shuffle      bool
-	Repeat       int // 0 off, 1 one, 2 all
-	Now          Track
-	Queue        []Track
-	QueuePos     int
-	EQ           bool   // the Web Audio EQ graph is attached to the current <audio> element
-	Err          string // last swallowed action rejection, read-and-clear
+	Authed         bool // false once the Apple Music session is gone
+	Playing        bool
+	Initializing   bool
+	DialogOpen     bool
+	BrowserVisible bool
+	ProfileFilter  *bool
+	QueueFilter    *bool
+	Pos, Dur       time.Duration
+	Volume         int // 0..100
+	Shuffle        bool
+	Repeat         int // 0 off, 1 one, 2 all
+	Now            Track
+	Queue          []Track
+	QueuePos       int
+	EQ             bool   // the Web Audio EQ graph is attached to the current <audio> element
+	Err            string // last swallowed action rejection, read-and-clear
 }
 
 type SearchResults struct {
@@ -49,6 +58,7 @@ type SearchResults struct {
 }
 
 type windowController interface {
+	show(context.Context) error
 	parkOffscreen(context.Context) error
 	ensurePlayable(context.Context) error
 	minimize(context.Context) error
@@ -57,12 +67,13 @@ type windowController interface {
 type cdpWindowController struct{}
 
 type Engine struct {
-	mu      sync.Mutex
-	ctx     context.Context
-	cancels []context.CancelFunc
-	park    bool
-	primed  bool
-	windows windowController
+	mu         sync.Mutex
+	ctx        context.Context
+	cancels    []context.CancelFunc
+	park       bool
+	primed     bool
+	windows    windowController
+	restricted atomic.Bool
 }
 
 func profileDir() (string, error) {
@@ -76,6 +87,19 @@ func profileDir() (string, error) {
 
 func launch(dir string, visible bool) (context.Context, []context.CancelFunc) {
 	return launchContext(context.Background(), dir, visible)
+}
+
+// chromedp v0.16 logs this notification as an error. It changes no node
+// data. Check for actual dialogs in the page and keep other errors intact.
+func browserErrors(printf func(string, ...any)) chromedp.ContextOption {
+	return chromedp.WithErrorf(func(format string, args ...any) {
+		if format == "unhandled node event %T" && len(args) == 1 {
+			if _, ok := args[0].(*dom.EventTopLayerElementsUpdated); ok {
+				return
+			}
+		}
+		printf("ERROR: "+format, args...)
+	})
 }
 
 func launchContext(parent context.Context, dir string, visible bool) (context.Context, []context.CancelFunc) {
@@ -110,7 +134,7 @@ func launchContext(parent context.Context, dir string, visible bool) (context.Co
 		)
 	}
 	actx, acancel := chromedp.NewExecAllocator(parent, opts...)
-	ctx, ccancel := chromedp.NewContext(actx)
+	ctx, ccancel := chromedp.NewContext(actx, browserErrors(log.Printf))
 	return ctx, []context.CancelFunc{ccancel, acancel}
 }
 
@@ -198,6 +222,37 @@ func ensurePlayableWindow(ctx context.Context, park bool) error {
 		}
 		return cdpbrowser.SetWindowBounds(id, desired).Do(ctx)
 	}))
+}
+
+func (cdpWindowController) show(ctx context.Context) error {
+	if err := ensurePlayableWindow(ctx, false); err != nil {
+		return err
+	}
+	if err := setWindowBounds(ctx, &cdpbrowser.Bounds{
+		Left: 80, Top: 80, Width: 1000, Height: 700, WindowState: cdpbrowser.WindowStateNormal,
+	}); err != nil {
+		return err
+	}
+	return chromedp.Run(ctx, page.BringToFront())
+}
+
+// ToggleBrowser exposes the same authenticated tab so the user can respond
+// to Apple Music prompts. State polling must leave it alone until hidden.
+func (e *Engine) ToggleBrowser() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+	defer cancel()
+	w := e.windowController()
+	if e.park {
+		if err := w.show(ctx); err != nil {
+			return fmt.Errorf("show browser: %w", err)
+		}
+	} else if err := w.parkOffscreen(ctx); err != nil {
+		return fmt.Errorf("hide browser: %w", err)
+	}
+	e.park, e.primed = !e.park, false
+	return nil
 }
 
 func (cdpWindowController) parkOffscreen(ctx context.Context) error {
@@ -323,43 +378,50 @@ func ConnectContext(parent context.Context, status func(string)) (*Engine, error
 			return nil, err
 		}
 		// Keep the browser that just authenticated. Closing it and reopening
-		// the profile races Chromium's on-disk session flush: the process is
-		// killed (SIGKILL) before it persists the MusicKit cookies, so the
-		// fresh instance loads signed out and the session poll times out.
+		// the profile can race Chromium's on-disk session flush, leaving
+		// the fresh instance signed out.
 		// Parking this window keeps the live session and lands in the same
 		// hidden state.
-		status("login detected — parking browser…")
-		pctx, pcancel := context.WithTimeout(vctx, 5*time.Second)
-		err = newWindowController(browserPID(vctx)).parkOffscreen(pctx)
-		pcancel()
-		if err != nil {
-			closeAll(vcancels)
-			return nil, fmt.Errorf("parking browser window: %w", err)
+		if !visible {
+			status("login detected — parking browser…")
+			pctx, pcancel := context.WithTimeout(vctx, 5*time.Second)
+			err = newWindowController(browserPID(vctx)).parkOffscreen(pctx)
+			pcancel()
+			if err != nil {
+				closeAll(vcancels)
+				return nil, fmt.Errorf("parking browser window: %w", err)
+			}
 		}
 		ctx, cancels = vctx, vcancels
 	}
 	var ok bool
 	_ = chromedp.Run(ctx, chromedp.Evaluate(autoplayJS, &ok))
 	status("connected")
-	return &Engine{
+	e := &Engine{
 		ctx:     ctx,
 		cancels: cancels,
 		park:    !visible,
 		windows: newWindowController(browserPID(ctx)),
-	}, nil
+	}
+	e.watchRestrictions()
+	return e, nil
 }
 
 func (e *Engine) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// ponytail: SIGKILL instead of graceful Browser.close — instant quit,
-	// profile survives, crash-restore bubbles are suppressed by flags.
-	if c := chromedp.FromContext(e.ctx); c != nil && c.Browser != nil {
-		if p := c.Browser.Process(); p != nil {
-			_ = p.Kill()
-		}
+	if len(e.cancels) == 0 {
+		return
+	}
+	// Give Chrome a chance to persist the web profile, including any choices
+	// just made in the browser. The allocator cancels a hung process on timeout.
+	if e.ctx.Err() == nil {
+		ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+		_ = chromedp.Cancel(ctx)
+		cancel()
 	}
 	closeAll(e.cancels)
+	e.cancels = nil
 }
 
 func awaitPromise(p *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
@@ -367,7 +429,7 @@ func awaitPromise(p *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
 }
 
 // do runs fire-and-forget JS; the snippet must end with `return true`.
-func (e *Engine) do(js string) error {
+func (e *Engine) do(js string, opts ...chromedp.EvaluateOption) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.park && !e.primed {
@@ -376,7 +438,7 @@ func (e *Engine) do(js string) error {
 	tctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 	defer cancel()
 	var ok bool
-	return chromedp.Run(tctx, chromedp.Evaluate(js, &ok, awaitPromise))
+	return chromedp.Run(tctx, chromedp.Evaluate(js, &ok, append(opts, awaitPromise)...))
 }
 
 // evalJSON runs JS returning a JSON string and unmarshals it into out.
@@ -397,22 +459,25 @@ func (e *Engine) evalJSONLocked(js string, out any) error {
 }
 
 type jsTrack struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Artist    string `json:"artist"`
-	Album     string `json:"album"`
-	Kind      string `json:"kind"`
-	DurMs     int    `json:"durMs"`
-	Art       string `json:"art"`
-	CatalogID string `json:"catalogID"`
-	Library   bool   `json:"library"`
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Artist     string `json:"artist"`
+	Album      string `json:"album"`
+	Kind       string `json:"kind"`
+	DurMs      int    `json:"durMs"`
+	Art        string `json:"art"`
+	CatalogID  string `json:"catalogID"`
+	Library    bool   `json:"library"`
+	Restricted bool   `json:"restricted"`
+	Explicit   bool   `json:"explicit"`
 }
 
 func (t jsTrack) track() Track {
 	return Track{
 		ID: t.ID, Title: t.Title, Artist: t.Artist, Album: t.Album, Kind: t.Kind,
-		Duration: time.Duration(t.DurMs) * time.Millisecond,
-		Art:      t.Art, CatalogID: t.CatalogID, Library: t.Library,
+		Duration:   time.Duration(t.DurMs) * time.Millisecond,
+		Restricted: t.Restricted, Explicit: t.Explicit,
+		Art: t.Art, CatalogID: t.CatalogID, Library: t.Library,
 	}
 }
 
@@ -438,21 +503,24 @@ func (e *Engine) readState(primary bool) (State, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var raw struct {
-		Err          string    `json:"err"`
-		Authed       bool      `json:"authed"`
-		Playing      bool      `json:"playing"`
-		Initializing bool      `json:"initializing"`
-		EngineReady  bool      `json:"engineReady"`
-		HiddenStall  bool      `json:"hiddenStall"`
-		EQ           bool      `json:"eq"`
-		Pos          float64   `json:"pos"`
-		Dur          float64   `json:"dur"`
-		Volume       int       `json:"volume"`
-		Shuffle      bool      `json:"shuffle"`
-		Repeat       int       `json:"repeat"`
-		Now          *jsTrack  `json:"now"`
-		QueuePos     int       `json:"queuePos"`
-		Queue        []jsTrack `json:"queue"`
+		Err           string    `json:"err"`
+		Authed        bool      `json:"authed"`
+		Playing       bool      `json:"playing"`
+		Initializing  bool      `json:"initializing"`
+		DialogOpen    bool      `json:"dialogOpen"`
+		ProfileFilter *bool     `json:"profileFilter"`
+		QueueFilter   *bool     `json:"queueFilter"`
+		EngineReady   bool      `json:"engineReady"`
+		HiddenStall   bool      `json:"hiddenStall"`
+		EQ            bool      `json:"eq"`
+		Pos           float64   `json:"pos"`
+		Dur           float64   `json:"dur"`
+		Volume        int       `json:"volume"`
+		Shuffle       bool      `json:"shuffle"`
+		Repeat        int       `json:"repeat"`
+		Now           *jsTrack  `json:"now"`
+		QueuePos      int       `json:"queuePos"`
+		Queue         []jsTrack `json:"queue"`
 	}
 	js := snapshotJS
 	if primary {
@@ -461,16 +529,27 @@ func (e *Engine) readState(primary bool) (State, error) {
 	if err := e.evalJSONLocked(js, &raw); err != nil {
 		return State{}, err
 	}
+	var restricted bool
 	if primary {
+		restricted = e.restricted.Swap(false)
 		e.updateWindowLifecycleLocked(raw.EngineReady, raw.HiddenStall)
+	} else {
+		restricted = e.restricted.Load()
+	}
+	if restricted || contentRestricted(raw.Err) {
+		raw.Err = ContentRestricted
 	}
 	st := State{
-		Authed:       raw.Authed,
-		Playing:      raw.Playing,
-		Initializing: raw.Initializing,
-		Pos:          time.Duration(raw.Pos * float64(time.Second)),
-		Dur:          time.Duration(raw.Dur * float64(time.Second)),
-		Volume:       raw.Volume, Shuffle: raw.Shuffle, Repeat: raw.Repeat,
+		Authed:         raw.Authed,
+		Playing:        raw.Playing,
+		Initializing:   raw.Initializing,
+		DialogOpen:     raw.DialogOpen,
+		BrowserVisible: !e.park,
+		ProfileFilter:  raw.ProfileFilter,
+		QueueFilter:    raw.QueueFilter,
+		Pos:            time.Duration(raw.Pos * float64(time.Second)),
+		Dur:            time.Duration(raw.Dur * float64(time.Second)),
+		Volume:         raw.Volume, Shuffle: raw.Shuffle, Repeat: raw.Repeat,
 		QueuePos: raw.QueuePos, Queue: tracks(raw.Queue), EQ: raw.EQ, Err: raw.Err,
 	}
 	if raw.Now != nil {
@@ -479,14 +558,20 @@ func (e *Engine) readState(primary bool) (State, error) {
 	return st, nil
 }
 
+// Only explicit transport actions carry transient user activation in Chrome.
+// Polling and automatic page maintenance must never grant it.
+func playbackGesture(p *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
+	return p.WithUserGesture(true)
+}
+
 // PlayPause pauses via MusicKit's player (PlayActivity must see pause),
 // then resumes through the ladder in playPauseJS.
-func (e *Engine) PlayPause() error     { return e.do(playPauseJS) }
-func (e *Engine) Next() error          { return e.do(nextJS) }
-func (e *Engine) Prev() error          { return e.do(prevJS) }
+func (e *Engine) PlayPause() error     { return e.do(playPauseJS, playbackGesture) }
+func (e *Engine) Next() error          { return e.do(nextJS, playbackGesture) }
+func (e *Engine) Prev() error          { return e.do(prevJS, playbackGesture) }
 func (e *Engine) ToggleShuffle() error { return e.do(shuffleJS) }
 func (e *Engine) CycleRepeat() error   { return e.do(repeatJS) }
-func (e *Engine) JumpTo(i int) error   { return e.do(fmt.Sprintf(jumpJS, i)) }
+func (e *Engine) JumpTo(i int) error   { return e.do(fmt.Sprintf(jumpJS, i), playbackGesture) }
 func (e *Engine) SeekTo(d time.Duration) error {
 	return e.do(fmt.Sprintf(seekJS, d.Seconds()))
 }
@@ -521,7 +606,7 @@ func (e *Engine) Play(kind, id string) error {
 	if !kinds[kind] {
 		return fmt.Errorf("unknown kind %q", kind)
 	}
-	return e.do(fmt.Sprintf(playItemJS, kind, jsStr(id)))
+	return e.do(fmt.Sprintf(playItemJS, kind, jsStr(id)), playbackGesture)
 }
 
 func (e *Engine) QueueNext(kind, id string) error {

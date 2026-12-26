@@ -81,7 +81,7 @@ func (m model) queuePanel(w, h int) string {
 			prefix, ts, as = "▶ ", fgBright, fgDim
 		}
 		left := lipgloss.NewStyle().Foreground(accentHi).Render(prefix) +
-			lipgloss.NewStyle().Foreground(ts).Render(tr.Title) +
+			lipgloss.NewStyle().Foreground(ts).Render(m.markedTitle(tr)) +
 			lipgloss.NewStyle().Foreground(as).Render(" — "+tr.Artist)
 		dur := lipgloss.NewStyle().Foreground(fgFaint).Render(fmtTime(tr.Duration))
 		gap := w - lipgloss.Width(left) - lipgloss.Width(dur) - 1
@@ -171,7 +171,7 @@ func (m model) recentPanel(w, h int) string {
 			as = lipgloss.NewStyle().Foreground(fgDim)
 			mark = "▸"
 		}
-		title := pad(ts.Render(mark+tr.Title), tileW)
+		title := pad(ts.Render(mark+m.markedTitle(tr)), tileW)
 		artist := pad(as.Render(" "+tr.Artist), tileW)
 		if m.focus == focusRecent && i == m.recentSel {
 			sel := lipgloss.NewStyle().Background(selBg)
@@ -303,11 +303,13 @@ func (m model) queueTitle() string {
 		return "QUEUE"
 	}
 	left := q[m.st.QueuePos].Duration - m.st.Pos
-	if left < 0 {
+	if left < 0 || m.blocked(q[m.st.QueuePos]) {
 		left = 0
 	}
 	for _, tr := range q[m.st.QueuePos+1:] {
-		left += tr.Duration
+		if !m.blocked(tr) {
+			left += tr.Duration
+		}
 	}
 	return fmt.Sprintf("QUEUE · %d/%d · %s left",
 		m.st.QueuePos+1, len(q), fmtLongTime(left))
@@ -337,7 +339,7 @@ func (m model) transportPanel(w int) string {
 	if album := m.st.Now.Album; album != "" {
 		l1 += faint.Render(" · " + album)
 	}
-	if m.audioInitializing() {
+	if m.st.DialogOpen || m.audioInitializing() {
 		l1 = m.audioInitializingLine()
 	} else if m.loading != "" {
 		sp := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")

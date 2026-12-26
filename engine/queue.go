@@ -41,7 +41,7 @@ func (e *Engine) RestoreQueue(ids []string, index int, pos time.Duration) error 
 	if err != nil {
 		return err
 	}
-	return e.do(fmt.Sprintf(restoreQueueJS, encoded, index, max(0, pos.Seconds())))
+	return e.do(fmt.Sprintf(restoreQueueJS, encoded, index, max(0, pos.Seconds())), playbackGesture)
 }
 
 const queueEditJS = `

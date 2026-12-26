@@ -109,6 +109,29 @@ if not w then return end
 hl.dispatch(hl.dsp.window.move({ window = w, workspace = "special:amtui", follow = false }))`, pid)
 }
 
+func (h hyprlandWindowController) show(ctx context.Context) error {
+	// Target only the player browser, even if another window has focus.
+	out, err := hyprctlOutput(ctx, "activeworkspace", "-j")
+	if err != nil {
+		return err
+	}
+	var workspace struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(out, &workspace); err != nil {
+		return err
+	}
+	target := fmt.Sprint(workspace.ID)
+	if workspace.ID <= 0 {
+		if workspace.Name == "" {
+			return fmt.Errorf("no active workspace")
+		}
+		target = "name:" + workspace.Name
+	}
+	return hyprctlRun(ctx, "dispatch", "movetoworkspace", fmt.Sprintf("%s,pid:%d", target, h.pid))
+}
+
 func (h hyprlandWindowController) parkOffscreen(ctx context.Context) error {
 	return h.hide(ctx)
 }

@@ -11,5 +11,5 @@ func (e *Engine) SetPlaying(want bool) error {
  const playing = mk.playbackState === 2 && (!el || !el.paused);
  if (playing === %t) return true;
  return %s;
- })()`, want, playPauseJS))
+ })()`, want, playPauseJS), playbackGesture)
 }

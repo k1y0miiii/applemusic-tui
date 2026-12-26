@@ -58,7 +58,23 @@ func (m model) accountLines() []string {
 	} else if m.acct.Country != "" {
 		where = m.acct.Country
 	}
-	return []string{who, where}
+	filter := func(value *bool) string {
+		if value == nil {
+			return "unknown"
+		}
+		if *value {
+			return "on"
+		}
+		return "off"
+	}
+	return []string{who, where, "MusicKit filter · profile " + filter(m.st.ProfileFilter) + " · queue " + filter(m.st.QueueFilter)}
+}
+
+func (m model) filterHint() string {
+	if m.st.ProfileFilter != nil && !*m.st.ProfileFilter && m.st.QueueFilter != nil && *m.st.QueueFilter {
+		return "Select the album or playlist again to refresh the queue"
+	}
+	return m.shortcut("B") + " in player · check web settings under Parental Controls"
 }
 
 func (m model) accountView() string {
@@ -76,7 +92,7 @@ func (m model) accountView() string {
 	// The box fits its own content; a fixed width would start truncating the
 	// first time someone has a long profile name.
 	iw := lipgloss.Width(hint)
-	for _, s := range []string{" " + lines[0], " " + lines[1], action} {
+	for _, s := range []string{" " + lines[0], " " + lines[1], " " + lines[2], " " + m.filterHint(), action} {
 		iw = max(iw, lipgloss.Width(s))
 	}
 	iw = min(iw, max(20, m.w-6))
@@ -84,6 +100,8 @@ func (m model) accountView() string {
 	body := []string{
 		pad(" "+pink.Bold(true).Render(lines[0]), iw),
 		pad(" "+dim.Render(lines[1]), iw),
+		pad(" "+dim.Render(lines[2]), iw),
+		pad(" "+faint.Render(m.filterHint()), iw),
 		pad("", iw),
 		pad(pink.Render(action), iw),
 		pad("", iw),

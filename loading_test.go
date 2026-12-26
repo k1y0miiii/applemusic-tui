@@ -468,3 +468,47 @@ func TestChangedSnapshotWaitsForPlaying(t *testing.T) {
 		})
 	}
 }
+
+func TestIdlePlaybackTimeoutUnlocksTransport(t *testing.T) {
+	m := startPlayAttempt(t, engine.State{})
+	m.t = 31
+	next, _ := m.Update(tickMsg{})
+	got := next.(model)
+	if got.audioInitializing() || got.loading != "" {
+		t.Fatal("an idle queue locked playback after timeout")
+	}
+	if _, cmd := got.updateKeys(tea.KeyMsg{Type: tea.KeySpace}); cmd == nil {
+		t.Fatal("Space must be able to retry")
+	}
+}
+
+func TestBrowserDialogDuringStartup(t *testing.T) {
+	m := startPlayAttempt(t, engine.State{})
+	m.bindings = keyBindings(map[string]string{"keys.browser": "x"})
+	next, _ := m.Update(stateMsg{st: engine.State{Authed: true, DialogOpen: true}})
+	got := next.(model)
+	for _, line := range []string{got.displayTitle(), got.transportPanel(70)} {
+		if !strings.Contains(line, "x show Apple Music dialog") {
+			t.Fatalf("no visible browser shortcut in %q", line)
+		}
+	}
+	if _, cmd := got.updateKeys(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")}); cmd == nil {
+		t.Fatal("browser shortcut blocked during startup")
+	}
+	next, _ = got.Update(stateMsg{st: engine.State{Authed: true}})
+	if next.(model).audioInitializing() {
+		t.Fatal("closing the dialog while idle should allow a retry")
+	}
+}
+
+func TestRestrictedTrackStopsWaitingImmediately(t *testing.T) {
+	m := startPlayAttempt(t, engine.State{})
+	next, _ := m.Update(stateMsg{st: engine.State{Authed: true, Initializing: true, Err: engine.ContentRestricted}})
+	got := next.(model)
+	if got.audioInitializing() || got.loading != "" || !strings.Contains(got.note, "mk-007 CONTENT_RESTRICTED · B show browser") {
+		t.Fatalf("restriction did not unblock playback or explain recovery: %q", got.note)
+	}
+	if _, cmd := got.updateKeys(tea.KeyMsg{Type: tea.KeySpace}); cmd == nil {
+		t.Fatal("restriction blocked retry")
+	}
+}

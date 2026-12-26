@@ -119,12 +119,15 @@ func (m model) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focus = focusPlayer
 		}
 	case " ":
+		if i := m.st.QueuePos; !m.st.Playing && i >= 0 && i < len(m.st.Queue) && m.blocked(m.st.Queue[i]) {
+			return m.playQueueIndex(i, 1)
+		}
 		m.st.Playing = !m.st.Playing
 		return m, doCmd(eng.PlayPause)
 	case "n":
-		return m, doCmd(eng.Next)
+		return m.stepQueue(1)
 	case "p":
-		return m, doCmd(eng.Prev)
+		return m.stepQueue(-1)
 	case "s":
 		return m, doCmd(eng.ToggleShuffle)
 	case "r":
@@ -147,9 +150,17 @@ func (m model) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		saveThemeName(next.name)
 		m.applyAutoTheme()
 		m.note, m.noteAt = "theme · "+next.name, m.t
+	case "B":
+		return m, func() tea.Msg {
+			if err := eng.ToggleBrowser(); err != nil {
+				return infoMsg(err.Error())
+			}
+			return nil
+		}
 	case "R": // reload the web player when it wedges
 		m.note, m.noteAt = "reloading engine…", m.t
 		m.lyFor = ""
+		m.clearRestrictions()
 		m.resetAudioInitialization()
 		return m, doCmd(eng.Reload)
 	case "/":
@@ -184,18 +195,10 @@ func (m model) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		if m.focus == focusQueue && len(m.st.Queue) > 0 {
-			i := m.selIdx
-			m.loading = m.st.Queue[i].Title
-			m.loadSnap, m.loadStart, m.loadHideQueue = snap(m.st), m.t, false
-			return m, doCmd(func() error { return eng.JumpTo(i) })
+			return m.playQueueIndex(m.selIdx, 1)
 		}
 		if m.focus == focusRecent && m.recentSel < len(m.recent) {
-			tr := m.recent[m.recentSel]
-			m.loading, m.loadSnap, m.loadStart = tr.Title, snap(m.st), m.t
-			m.loadHideQueue = true // an album or playlist replaces the whole queue
-			m.beginAudioInitialization()
-			kind, id := tr.Kind, tr.ID
-			return m, doCmd(func() error { return eng.Play(kind, id) })
+			return m.playSelection(m.recent[m.recentSel])
 		}
 	case "left":
 		if m.focus == focusRecent {

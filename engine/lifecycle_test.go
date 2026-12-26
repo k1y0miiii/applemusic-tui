@@ -9,12 +9,19 @@ import (
 )
 
 type fakeWindowController struct {
+	showCalls     int
+	showErr       error
 	parkCalls     int
 	ensureCalls   int
 	minimizeCalls int
 	parkErr       error
 	ensureErr     error
 	minimizeErr   error
+}
+
+func (f *fakeWindowController) show(context.Context) error {
+	f.showCalls++
+	return f.showErr
 }
 
 func (f *fakeWindowController) parkOffscreen(context.Context) error {
@@ -338,5 +345,27 @@ func TestPrepareReloadDoesNotTouchDebugWindow(t *testing.T) {
 	}
 	if windows.ensureCalls != 0 || windows.minimizeCalls != 0 || windows.parkCalls != 0 {
 		t.Fatalf("debug reload controlled window: %+v", windows)
+	}
+}
+
+func TestBrowserToggleKeepsWindowVisibleAcrossPolls(t *testing.T) {
+	w := &fakeWindowController{showErr: errors.New("unavailable")}
+	e := &Engine{ctx: context.Background(), windows: w, park: true, primed: true}
+	if err := e.ToggleBrowser(); err == nil || !e.park || !e.primed {
+		t.Fatal("unsuccessful show changed automatic parking")
+	}
+	w.showErr = nil
+	if err := e.ToggleBrowser(); err != nil {
+		t.Fatal(err)
+	}
+	e.updateWindowLifecycleLocked(true, false)
+	if w.showCalls != 2 || w.minimizeCalls != 0 || e.park || e.primed {
+		t.Fatal("poll interfered with the user-visible browser")
+	}
+	if err := e.ToggleBrowser(); err != nil {
+		t.Fatal(err)
+	}
+	if w.parkCalls != 1 || !e.park || e.primed {
+		t.Fatal("hiding the window must restart the normal parking lifecycle")
 	}
 }

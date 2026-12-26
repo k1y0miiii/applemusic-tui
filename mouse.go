@@ -146,7 +146,6 @@ func (m model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) click(msg tea.MouseMsg, lay layout, inQueue, inRecent bool) (tea.Model, tea.Cmd) {
-	eng := m.eng
 	switch {
 	case inQueue && len(m.st.Queue) > 0:
 		// Same windowing queuePanel uses, so the row under the pointer is the
@@ -162,9 +161,7 @@ func (m model) click(msg tea.MouseMsg, lay layout, inQueue, inRecent bool) (tea.
 			m.note, m.noteAt = audioInitializingText, m.t
 			return m, nil
 		}
-		m.loading = m.st.Queue[i].Title
-		m.loadSnap, m.loadStart, m.loadHideQueue = snap(m.st), m.t, false
-		return m, doCmd(func() error { return eng.JumpTo(i) })
+		return m.playQueueIndex(i, 1)
 
 	case inRecent:
 		i := m.recentTileAt(msg.X-1, lay.qw)
@@ -176,12 +173,7 @@ func (m model) click(msg tea.MouseMsg, lay layout, inQueue, inRecent bool) (tea.
 			m.note, m.noteAt = audioInitializingText, m.t
 			return m, nil
 		}
-		tr := m.recent[i]
-		m.loading, m.loadSnap, m.loadStart = tr.Title, snap(m.st), m.t
-		m.loadHideQueue = true
-		m.beginAudioInitialization()
-		kind, id := tr.Kind, tr.ID
-		return m, doCmd(func() error { return eng.Play(kind, id) })
+		return m.playSelection(m.recent[i])
 
 	case msg.Y >= lay.vh+2 && msg.Y < lay.vh+2+lay.lh-1 &&
 		msg.X > lay.leftW && msg.X < m.w-1:

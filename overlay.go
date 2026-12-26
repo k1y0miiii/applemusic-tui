@@ -160,17 +160,30 @@ func (m model) updateSearchMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) playSearch(tr engine.Track) (tea.Model, tea.Cmd) {
+	if m.blocked(tr) {
+		return m.restrictedNote()
+	}
 	if m.audioInitializing() {
 		m.note, m.noteAt = audioInitializingText, m.t
 		return m, nil
 	}
-	eng := m.eng
 	m.searchOpen, m.sBusy = false, false
 	m.sDetails, m.sOffset = nil, 0
 	m.sRequest++
+	return m.playSelection(tr)
+}
+
+func (m model) playSelection(tr engine.Track) (tea.Model, tea.Cmd) {
+	if m.blocked(tr) {
+		return m.restrictedNote()
+	}
+	eng := m.eng
 	m.loading, m.loadSnap, m.loadStart = tr.Title, snap(m.st), m.t
 	m.loadHideQueue = true
 	m.beginAudioInitialization()
+	if tr.Kind == "song" {
+		m.requestedSong = tr.ID
+	}
 	return m, doCmd(func() error { return eng.Play(tr.Kind, tr.ID) })
 }
 
@@ -293,6 +306,9 @@ func (m model) updateSearch(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "p":
 			return m.playSearch(tr)
 		case "a", "A":
+			if m.blocked(tr) {
+				return m.restrictedNote()
+			}
 			f := eng.QueueLater
 			m.note, m.noteAt = "added to queue: "+tr.Title, m.t
 			if key == "A" {
@@ -356,7 +372,7 @@ func (m model) searchView() string {
 	default:
 		for i := start; i < end; i++ {
 			tr := list[i]
-			line := dim.Render(" " + tr.Title)
+			line := dim.Render(" " + m.markedTitle(tr))
 			if tr.Artist != "" {
 				line += faint.Render(" — " + tr.Artist)
 			}
